@@ -3,6 +3,7 @@ package id.warpku
 import android.app.Application
 import android.content.Context
 import android.os.Build
+import android.os.Process
 import java.io.File
 import java.io.PrintWriter
 import java.io.StringWriter
@@ -70,7 +71,7 @@ object CrashLog {
             if (handlerLama != null) {
                 handlerLama.uncaughtException(thread, throwable)
             } else {
-                android.os.Process.killProcess(android.os.Process.myPid())
+                Process.killProcess(Process.myPid())
             }
         }
     }
