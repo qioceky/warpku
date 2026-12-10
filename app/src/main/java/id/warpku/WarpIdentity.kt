@@ -53,7 +53,7 @@ data class WarpIdentity(
         val b64 = masqueEndpointPubKeyPem
             .replace("-----BEGIN PUBLIC KEY-----", "")
             .replace("-----END PUBLIC KEY-----", "")
-            .replace("\s".toRegex(), "")
+            .replace("""\s""".toRegex(), "")
         return runCatching { Base64.decode(b64, Base64.DEFAULT) }
             .getOrDefault(ByteArray(0))
     }
