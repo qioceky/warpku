@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -108,6 +109,8 @@ private fun WarpKuApp() {
     var layar by remember { mutableStateOf(Layar.BERANDA) }
     var status by remember { mutableStateOf(VpnState.status) }
     var pesan by remember { mutableStateOf(VpnState.pesan) }
+    var endpoint by remember { mutableStateOf(VpnState.endpointAktif) }
+    var portAktif by remember { mutableStateOf(VpnState.portAktif) }
     var tx by remember { mutableLongStateOf(0L) }
     var rx by remember { mutableLongStateOf(0L) }
     var kecepatanTurun by remember { mutableStateOf(0.0) }
@@ -126,6 +129,8 @@ private fun WarpKuApp() {
             delay(1000)
             status = VpnState.status
             pesan = VpnState.pesan
+            endpoint = VpnState.endpointAktif
+            portAktif = VpnState.portAktif
             tx = VpnState.txBytes
             rx = VpnState.rxBytes
             kecepatanNaik = ((tx - txLalu).coerceAtLeast(0) * 8) / 1_000_000.0
@@ -183,9 +188,10 @@ private fun WarpKuApp() {
         modifier = Modifier
             .fillMaxSize()
             .background(Latar)
+            .statusBarsPadding()
             .padding(horizontal = 20.dp)
     ) {
-        Spacer(Modifier.height(28.dp))
+        Spacer(Modifier.height(16.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -219,6 +225,8 @@ private fun WarpKuApp() {
                     sibuk = sibuk,
                     kecepatanTurun = kecepatanTurun,
                     kecepatanNaik = kecepatanNaik,
+                    endpoint = endpoint,
+                    portAktif = portAktif,
                     onHubungkan = { hubungkan() },
                     onPutuskan = { putuskan() },
                 )
@@ -337,6 +345,8 @@ private fun LayarBeranda(
     sibuk: Boolean,
     kecepatanTurun: Double,
     kecepatanNaik: Double,
+    endpoint: String,
+    portAktif: Int,
     onHubungkan: () -> Unit,
     onPutuskan: () -> Unit,
 ) {
@@ -470,7 +480,7 @@ private fun LayarBeranda(
         KartuDasar(modifier = Modifier.fillMaxWidth()) {
             Text("Endpoint", fontSize = 14.sp, color = TeksRedup)
             Text(
-                VpnState.endpointAktif,
+                if (portAktif > 0 && endpoint != "-") "$endpoint:$portAktif" else endpoint,
                 fontFamily = FontFamily.Monospace,
                 fontSize = 15.sp,
                 color = TeksUtama,

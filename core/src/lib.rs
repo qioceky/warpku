@@ -205,6 +205,10 @@ fn engine_start(
     let stop = Arc::new(AtomicBool::new(false));
     let stats = Arc::new(Stats {
         handshake_age_s: AtomicI64::new(-1),
+        // running dinyalakan sejak engine dibuat: Kotlin tidak boleh
+        // menyimpulkan data plane mati hanya karena thread pompa belum
+        // sempat jalan (race yang membatalkan handshake v0.1.0).
+        running: AtomicBool::new(true),
         ..Default::default()
     });
     let stop2 = stop.clone();

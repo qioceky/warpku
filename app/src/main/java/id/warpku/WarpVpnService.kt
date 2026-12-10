@@ -289,13 +289,14 @@ class WarpVpnService : VpnService() {
 
     /** Tunggu handshake pertama; false bila timeout / dihentikan / jaringan berubah. */
     private fun tungguHandshake(): Boolean {
-        val batas = System.currentTimeMillis() + HANDSHAKE_TIMEOUT_MS
+        val mulaiMs = System.currentTimeMillis()
+        val batas = mulaiMs + HANDSHAKE_TIMEOUT_MS
         while (berjalan && !jaringanBerubah && System.currentTimeMillis() < batas) {
             val stats = NativeCore.stats()
             if (stats != null && stats.size >= 4) {
                 perbaruiStatistik(stats)
                 if (stats[2] >= 0) return true
-                if (stats[3] == 0L) return false
+                if (stats[3] == 0L && System.currentTimeMillis() - mulaiMs > 2_000) return false
             }
             Thread.sleep(200)
         }

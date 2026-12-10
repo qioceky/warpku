@@ -7,7 +7,7 @@ MASQUE tahap 2".
 
 - Nama: WarpKu (usulan, belum dikunci user)
 - Package: `id.warpku`
-- Repo: publik `qioceky/warpku` (belum dibuat)
+- Repo: publik `qioceky/warpku`
 - Build: GitHub Actions saja (Rust + cargo-ndk + NDK di CI), arm64-v8a dulu
 - Android 10+ (API 29), UI Bahasa Indonesia, tanpa akun/telemetry/backend
 - Identitas WARP terenkripsi Android Keystore
@@ -40,4 +40,26 @@ MASQUE tahap 2".
 
 ## Status
 - 2026-12-11: user memilih gaya **B — Dark Soft** (#262A38/#34394A,
-  aksen mint #6EE7B7). Tahap 1 sedang dibangun menuju rilis v0.1.0.
+  aksen mint #6EE7B7).
+- **v0.1.0 RILIS 2026-12-11** sesudah persetujuan eksplisit user melewati
+  execution-risk check khusus item ini. CI run 48616084373 conclusion
+  success (3 run gagal sebelumnya: cargo ndk manifest-path, anotasi
+  Composable ganda, parse endpoint IPv6 — semua diperbaiki). APK
+  18.530.345 byte, SHA-256 46a49441...a5188 cocok digest aset rilis,
+  signer apksigner 768BCFB4...0D453 cocok pin keystore
+  (~/workspace/warpku-signing/warpku.keystore, password hanya di secret
+  repo), badging id.warpku code 1 / 0.1.0 / minSdk 29, libwarpku_core.so
+  + libboringtun.so arm64-v8a ikut. Rilis:
+  https://github.com/qioceky/warpku/releases/tag/v0.1.0
+  Koneksi WARP asli BELUM teruji lapangan — menunggu uji user.
+
+## Uji lapangan v0.1.0 (2026-12-11, screenshot user)
+- Registrasi identitas OK, TUN terpasang, tapi handshake semua port
+  "tidak dijawab" di detik yang sama saat dimulai.
+- Akar masalah teridentifikasi dari kode: race status `running` data
+  plane — Kotlin memeriksa stats sebelum thread Rust sempat menyalakan
+  flag running, lalu menyimpulkan data plane mati dan membatalkan
+  handshake seketika. Bukan bukti port diblokir jaringan.
+- Bug tampilan: header menabrak status bar; kartu Endpoint tetap "-"
+  selama menyambung.
+- Daftar revisi A+B+C disampaikan, menunggu Gas user untuk v0.1.1.
