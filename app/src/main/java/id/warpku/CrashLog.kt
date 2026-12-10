@@ -53,6 +53,10 @@ object CrashLog {
         val android = "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})"
         val handlerLama = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            // Berhenti yang disengaja bukan crash: interrupt thread
+            // transport saat Putuskan tidak dicatat dan tidak membunuh
+            // proses (pertahanan kedua sesudah tidurAman di service).
+            if (!bolehDicatat(thread.name, throwable)) return@setDefaultUncaughtExceptionHandler
             runCatching {
                 val sekarang = Date()
                 val isi = format(
@@ -75,6 +79,10 @@ object CrashLog {
             }
         }
     }
+
+    /** Interrupt penghentian thread transport bukan crash sungguhan. */
+    fun bolehDicatat(namaThread: String, throwable: Throwable): Boolean =
+        !(throwable is InterruptedException && namaThread == "warpku-transport")
 
     /** Formatter murni agar bisa diuji unit test. */
     fun format(

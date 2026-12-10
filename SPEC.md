@@ -127,3 +127,7 @@ Keputusan desain WarpKu:
   android.os.Process), APK 20.328.249 byte SHA-256 fc29d129...6d96
   cocok digest aset, signer cocok pin, code 4.
   https://github.com/qioceky/warpku/releases/tag/v0.2.1
+- **Crash pertama tertangkap log v0.2.1 (2026-12-11, kiriman user)**:
+  InterruptedException di pantauKoneksi Thread.sleep — hentikanSemua()
+  meng-interrupt thread transport saat Putuskan, sleep tidak dijaga,
+  exception lolos jadi crash. Daftar revisi v0.2.2 disampaikan.

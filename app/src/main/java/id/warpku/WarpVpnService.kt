@@ -419,7 +419,7 @@ class WarpVpnService : VpnService() {
                 if (stats[2] >= 0) return true
                 if (stats[3] == 0L && System.currentTimeMillis() - mulaiMs > 2_000) return false
             }
-            Thread.sleep(200)
+            if (!tidurAman(200)) return false
         }
         return false
     }
@@ -439,8 +439,21 @@ class WarpVpnService : VpnService() {
                 VpnState.log("Handshake basi (${stats[2]} detik), menyambung ulang")
                 return
             }
-            Thread.sleep(1000)
+            if (!tidurAman(1000)) return
         }
+    }
+
+    /**
+     * Tidur yang memperlakukan interrupt sebagai sinyal berhenti normal.
+     * hentikanSemua() meng-interrupt thread transport saat Putuskan;
+     * tanpa penjagaan ini InterruptedException lolos jadi crash
+     * (terbukti di log crash v0.2.1). false = berhenti sekarang.
+     */
+    private fun tidurAman(ms: Long): Boolean = try {
+        Thread.sleep(ms)
+        true
+    } catch (e: InterruptedException) {
+        false
     }
 
     private fun perbaruiStatistik(stats: LongArray) {
@@ -453,7 +466,7 @@ class WarpVpnService : VpnService() {
         val detik = minOf(30L, 2L shl minOf(percobaan, 4))
         var sisa = detik * 1000
         while (sisa > 0 && berjalan && !jaringanBerubah) {
-            Thread.sleep(minOf(250L, sisa))
+            if (!tidurAman(minOf(250L, sisa))) break
             sisa -= 250
         }
         jaringanBerubah = false

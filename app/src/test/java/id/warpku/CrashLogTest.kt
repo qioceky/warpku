@@ -62,4 +62,11 @@ class CrashLogTest {
         assertTrue(isi.contains("baris-80"))
         assertEquals(50, isi.lineSequence().count { it.startsWith("baris-") })
     }
+
+    @Test
+    fun interruptTransportTidakDicatatSebagaiCrash() {
+        assertFalse(CrashLog.bolehDicatat("warpku-transport", InterruptedException()))
+        assertTrue(CrashLog.bolehDicatat("main", InterruptedException()))
+        assertTrue(CrashLog.bolehDicatat("warpku-transport", RuntimeException("uji")))
+    }
 }
