@@ -115,3 +115,15 @@ Keputusan desain WarpKu:
   di Beranda (":44/3") dan Rute (label menempel nilai).
 - User meminta log crash (2026-12-11): daftar revisi v0.2.1 disampaikan,
   menunggu Gas.
+- **v0.2.1 RILIS 2026-12-11** atas "Gas terapkan A+B": (A) log crash
+  persisten — penangkap global di WarpKuApplication, file di
+  filesDir/crash maks 5 terakhir (waktu, versi, perangkat, Android,
+  thread, stack trace, 50 baris log tunnel; tanpa data sensitif),
+  handler lama tetap dipanggil; layar Log bagian "Crash terakhir"
+  Salin/Bagikan/Hapus. Crash native Rust tidak tertangkap. (B) endpoint
+  panjang membungkus pada batas segmen (zero-width space sesudah titik /
+  titik dua IPv6), label Rute lebar tetap 128dp, nilai rata kanan font
+  adaptif. CI 48635254072 success (satu run gagal: referensi
+  android.os.Process), APK 20.328.249 byte SHA-256 fc29d129...6d96
+  cocok digest aset, signer cocok pin, code 4.
+  https://github.com/qioceky/warpku/releases/tag/v0.2.1
