@@ -340,6 +340,7 @@ fn pump_inner(
                         }
                     }
                     Ok((_, quiche::h3::Event::GoAway)) => return Some(()),
+                    Ok(_) => {}
                     Err(quiche::h3::Error::Done) => break,
                     Err(_) => break,
                 }
