@@ -2,7 +2,7 @@
 name = "warpku-core"
 version = "0.1.0"
 edition = "2021"
-description = "Data plane WireGuard WarpKu (boringtun) via JNI"
+description = "Data plane WarpKu: WireGuard (boringtun) + MASQUE (quiche) via JNI"
 license = "MIT"
 
 [lib]
@@ -13,6 +13,8 @@ crate-type = ["cdylib", "rlib"]
 boringtun = { version = "0.7", default-features = false }
 jni = { version = "0.21", default-features = false }
 libc = "0.2"
+quiche = { version = "0.30", default-features = false, features = ["boringssl-boring-crate"] }
+boring = "5"
 
 [profile.release]
 lto = true

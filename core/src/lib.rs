@@ -36,12 +36,14 @@ pub fn strip_reserved(pkt: &mut [u8]) {
     }
 }
 
+mod masque;
+
 #[derive(Default)]
-struct Stats {
-    tx: AtomicU64,
-    rx: AtomicU64,
-    handshake_age_s: AtomicI64, // -1 = belum pernah handshake
-    running: AtomicBool,
+pub(crate) struct Stats {
+    pub(crate) tx: AtomicU64,
+    pub(crate) rx: AtomicU64,
+    pub(crate) handshake_age_s: AtomicI64, // -1 = belum pernah handshake
+    pub(crate) running: AtomicBool,
 }
 
 struct Engine {
@@ -61,7 +63,7 @@ fn dup_fd(fd: i32) -> Option<i32> {
     }
 }
 
-fn set_nonblocking(fd: i32) {
+pub(crate) fn set_nonblocking(fd: i32) {
     unsafe {
         let flags = libc::fcntl(fd, libc::F_GETFL, 0);
         if flags >= 0 {
@@ -79,7 +81,7 @@ fn send_udp(fd: i32, pkt: &mut [u8], reserved: &[u8; 3]) {
 }
 
 /// Tulis satu paket IP ke TUN; abaikan EAGAIN.
-fn write_tun(fd: i32, pkt: &[u8]) {
+pub(crate) fn write_tun(fd: i32, pkt: &[u8]) {
     unsafe {
         libc::write(fd, pkt.as_ptr() as *const libc::c_void, pkt.len());
     }
@@ -204,17 +206,54 @@ fn engine_start(
     };
     let stop = Arc::new(AtomicBool::new(false));
     let stats = Arc::new(Stats {
-        handshake_age_s: AtomicI64::new(-1),
+        pub(crate) handshake_age_s: AtomicI64::new(-1),
         // running dinyalakan sejak engine dibuat: Kotlin tidak boleh
         // menyimpulkan data plane mati hanya karena thread pompa belum
         // sempat jalan (race yang membatalkan handshake v0.1.0).
-        running: AtomicBool::new(true),
+        pub(crate) running: AtomicBool::new(true),
         ..Default::default()
     });
     let stop2 = stop.clone();
     let stats2 = stats.clone();
     let handle = std::thread::spawn(move || {
         pump(tun_dup, udp_dup, private_key, peer_public, reserved, stop2, stats2)
+    });
+    *ENGINE.lock().unwrap() = Some(Engine { stop, stats, handle: Some(handle) });
+    true
+}
+
+#[allow(clippy::too_many_arguments)]
+fn engine_start_masque(
+    tun_fd: i32,
+    udp_fd: i32,
+    ec_scalar: [u8; 32],
+    ec_pub_point: Vec<u8>,
+    pinned_spki_der: Vec<u8>,
+    sni: String,
+) -> bool {
+    engine_stop();
+    let (Some(tun_dup), Some(udp_dup)) = (dup_fd(tun_fd), dup_fd(udp_fd)) else {
+        return false;
+    };
+    let stop = Arc::new(AtomicBool::new(false));
+    let stats = Arc::new(Stats {
+        handshake_age_s: AtomicI64::new(-1),
+        running: AtomicBool::new(true),
+        ..Default::default()
+    });
+    let stop2 = stop.clone();
+    let stats2 = stats.clone();
+    let handle = std::thread::spawn(move || {
+        masque::pump_masque(
+            tun_dup,
+            udp_dup,
+            ec_scalar,
+            ec_pub_point,
+            pinned_spki_der,
+            sni,
+            stop2,
+            stats2,
+        )
     });
     *ENGINE.lock().unwrap() = Some(Engine { stop, stats, handle: Some(handle) });
     true
@@ -279,6 +318,37 @@ pub extern "system" fn Java_id_warpku_NativeCore_start(
         res[i] = *b;
     }
     if engine_start(tun_fd, udp_fd, priv_bytes, peer_bytes, res) {
+        JNI_TRUE
+    } else {
+        JNI_FALSE
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_id_warpku_NativeCore_startMasque(
+    mut env: JNIEnv,
+    _class: JClass,
+    tun_fd: jint,
+    udp_fd: jint,
+    ec_scalar: JByteArray,
+    ec_pub_point: JByteArray,
+    pinned_spki_der: JByteArray,
+    sni: jni::objects::JString,
+) -> jboolean {
+    let Some(scalar) = read_key(&env, &ec_scalar) else {
+        return JNI_FALSE;
+    };
+    let Ok(pub_point) = env.convert_byte_array(&ec_pub_point) else {
+        return JNI_FALSE;
+    };
+    let Ok(pinned) = env.convert_byte_array(&pinned_spki_der) else {
+        return JNI_FALSE;
+    };
+    let sni: String = match env.get_string(&sni) {
+        Ok(v) => v.into(),
+        Err(_) => return JNI_FALSE,
+    };
+    if engine_start_masque(tun_fd, udp_fd, scalar, pub_point, pinned, sni) {
         JNI_TRUE
     } else {
         JNI_FALSE

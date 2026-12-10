@@ -61,4 +61,50 @@ class WarpResponseParserTest {
             WarpResponseParser.parseRegistrasi("""{"id":"x"}""", "priv", "pub")
         }
     }
+
+    @Test
+    fun parseResponsEnrollMasque() {
+        val body = """
+        {
+          "id": "device-123",
+          "key_type": "secp256r1",
+          "tunnel_type": "masque",
+          "config": {
+            "client_id": "qrvM",
+            "interface": {
+              "addresses": {"v4": "172.16.0.2", "v6": "2606:4700:110:abcd::2"}
+            },
+            "peers": [
+              {
+                "public_key": "-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE\n-----END PUBLIC KEY-----",
+                "endpoint": {
+                  "host": "",
+                  "v4": "162.159.198.1:0",
+                  "v6": "[2606:4700:103::1]:0",
+                  "ports": []
+                }
+              }
+            ]
+          }
+        }
+        """.trimIndent()
+        val hasil = WarpResponseParser.parseEnroll(body)
+        assertEquals("162.159.198.1", hasil.endpointV4)
+        assertEquals("2606:4700:103::1", hasil.endpointV6)
+        assertEquals("172.16.0.2", hasil.addressV4)
+        assertEquals("qrvM", hasil.clientIdB64)
+        assertEquals(true, hasil.peerPublicKey.contains("BEGIN PUBLIC KEY"))
+        assertEquals(emptyList<Int>(), hasil.ports)
+    }
+
+    @Test
+    fun identitasLamaTanpaFieldMasqueTetapTerbaca() {
+        val lama = org.json.JSONObject(
+            """{"deviceId":"d","token":"t","addressV4":"172.16.0.2"}"""
+        )
+        val id = WarpIdentity.fromJson(lama)
+        assertEquals("wireguard", id.enrolledType)
+        assertEquals(false, id.masqueSiap)
+        assertEquals("172.16.0.2", id.addressV4)
+    }
 }

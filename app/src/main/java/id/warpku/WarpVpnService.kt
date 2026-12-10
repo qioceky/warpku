@@ -40,7 +40,7 @@ class WarpVpnService : VpnService() {
         const val ACTION_HENTIKAN = "id.warpku.HENTIKAN"
         private const val CHANNEL_ID = "warpku_tunnel"
         private const val NOTIF_ID = 1
-        private const val HANDSHAKE_TIMEOUT_MS = 8_000L
+        private const val HANDSHAKE_TIMEOUT_MS = 10_000L
         private const val HANDSHAKE_BASI_DETIK = 180L
     }
 
@@ -52,6 +52,8 @@ class WarpVpnService : VpnService() {
     private var pekerja: Thread? = null
     private var callback: ConnectivityManager.NetworkCallback? = null
     private var jaringanAktif: Network? = null
+    private var tunAlamatV4: String = ""
+    private var tunAlamatV6: String = ""
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
@@ -127,7 +129,11 @@ class WarpVpnService : VpnService() {
         // selalu lewat jaringan asli.
         runCatching { builder.addDisallowedApplication(packageName) }
         tun = builder.establish()
-        if (tun != null) VpnState.log("TUN terpasang (MTU 1280)")
+        if (tun != null) {
+            tunAlamatV4 = v4
+            tunAlamatV6 = v6
+            VpnState.log("TUN terpasang (MTU 1280)")
+        }
         return tun != null
     }
 
@@ -217,24 +223,89 @@ class WarpVpnService : VpnService() {
         udpSocket = null
     }
 
-    private fun loopTransport(identity: WarpIdentity) {
-        val ports = identity.ports.ifEmpty { WarpResponseParser.PORT_BAWAAN }
-        var percobaan = 0
+    private enum class HasilCoba { TERHUBUNG_LALU_PUTUS, GAGAL, BERHENTI }
+
+    private fun loopTransport(identityAwal: WarpIdentity) {
+        var identity = identityAwal
+        val mode = TransportPref.muat(this)
+        val urutan = when (mode) {
+            ModeTransport.WIREGUARD -> listOf(false)
+            ModeTransport.MASQUE -> listOf(true)
+            ModeTransport.OTOMATIS -> listOf(false, true)
+        }
+        var putaranGagal = 0
         var pernahTerhubung = false
         while (berjalan) {
-            val port = ports[percobaan % ports.size]
-            VpnState.status = when {
-                percobaan >= ports.size -> StatusTunnel.MENAHAN_RUTE
-                pernahTerhubung -> StatusTunnel.MENYAMBUNG_ULANG
-                else -> StatusTunnel.MENYAMBUNG
+            var adaYangTerhubung = false
+            for (masque in urutan) {
+                if (!berjalan) break
+                VpnState.status = when {
+                    putaranGagal > 0 -> StatusTunnel.MENAHAN_RUTE
+                    pernahTerhubung -> StatusTunnel.MENYAMBUNG_ULANG
+                    else -> StatusTunnel.MENYAMBUNG
+                }
+                // Enrollment mode transport ke server (identitas sama).
+                val sebelum = identity
+                identity = runCatching {
+                    WarpApi.pastikanEnroll(this, identity, masque)
+                }.onFailure { e ->
+                    VpnState.log(
+                        "Enrollment ${if (masque) "MASQUE" else "WireGuard"} gagal: ${e.message}"
+                    )
+                }.getOrDefault(identity)
+                if (identity != sebelum) {
+                    WarpIdentityStore.simpan(this, identity)
+                    VpnState.log(
+                        "Terdaftar mode ${if (masque) "MASQUE" else "WireGuard"} di Cloudflare"
+                    )
+                }
+                if (identity.enrolledType != if (masque) "masque" else "wireguard") {
+                    continue
+                }
+                val hasil = if (masque) {
+                    cobaMasque(identity)
+                } else {
+                    cobaWireGuardSemuaPort(identity)
+                }
+                when (hasil) {
+                    HasilCoba.TERHUBUNG_LALU_PUTUS -> {
+                        adaYangTerhubung = true
+                        pernahTerhubung = true
+                        putaranGagal = 0
+                    }
+                    HasilCoba.BERHENTI -> return
+                    HasilCoba.GAGAL -> Unit
+                }
+                runCatching { NativeCore.stop() }
+                tutupSoketUdp()
+                if (adaYangTerhubung) break
+                if (!berjalan) break
+                if (jaringanBerubah) break
             }
+            jaringanBerubah = false
+            if (!berjalan) break
+            if (!adaYangTerhubung) {
+                putaranGagal++
+                VpnState.status = StatusTunnel.MENAHAN_RUTE
+                VpnState.log("Semua transport gagal, menahan rute dan mencoba lagi")
+                if (!tidurBackoff(putaranGagal - 1)) break
+            }
+        }
+        runCatching { NativeCore.stop() }
+        tutupSoketUdp()
+    }
+
+    private fun cobaWireGuardSemuaPort(identity: WarpIdentity): HasilCoba {
+        val ports = identity.ports.ifEmpty { WarpResponseParser.PORT_BAWAAN }
+        for (port in ports) {
+            if (!berjalan) return HasilCoba.BERHENTI
+            if (jaringanBerubah) return HasilCoba.GAGAL
             val alamat = resolusiEndpoint(identity)
             if (alamat == null) {
-                VpnState.log("Resolusi ${identity.endpointHost} gagal, coba lagi")
-                if (!tidurBackoff(percobaan)) break
-                percobaan++
-                continue
+                VpnState.log("Resolusi ${identity.endpointHost} gagal")
+                return HasilCoba.GAGAL
             }
+            VpnState.transportAktif = "WireGuard"
             VpnState.endpointAktif = identity.endpointHost
             VpnState.portAktif = port
             val pfd = buatSoketUdp(alamat, port)
@@ -242,8 +313,6 @@ class WarpVpnService : VpnService() {
             if (pfd == null || tunFd == null) {
                 VpnState.log("Gagal membuat soket UDP ke port $port")
                 tutupSoketUdp()
-                if (!tidurBackoff(percobaan)) break
-                percobaan++
                 continue
             }
             VpnState.log("Handshake WireGuard ke ${identity.endpointHost}:$port")
@@ -255,36 +324,88 @@ class WarpVpnService : VpnService() {
                 reserved = identity.reservedBytes(),
             )
             if (!mulai) {
-                VpnState.log("Data plane gagal dimulai")
+                VpnState.log("Data plane WireGuard gagal dimulai")
                 tutupSoketUdp()
-                if (!tidurBackoff(percobaan)) break
-                percobaan++
                 continue
             }
             if (tungguHandshake()) {
-                pernahTerhubung = true
-                percobaan = 0
                 VpnState.status = StatusTunnel.TERHUBUNG
                 VpnState.pesan = ""
                 VpnState.terhubungSejakMs = System.currentTimeMillis()
                 VpnState.log("Terhubung (WireGuard, port $port)")
-                pantauKoneksi()
-                if (!berjalan) break
+                pantauKoneksi(masque = false)
+                if (!berjalan) return HasilCoba.BERHENTI
                 VpnState.log("Koneksi terputus, menyambung ulang tanpa membongkar TUN")
-            } else {
-                if (!berjalan) break
-                VpnState.log("Handshake port $port tidak dijawab")
-                percobaan++
+                return HasilCoba.TERHUBUNG_LALU_PUTUS
             }
+            if (!berjalan) return HasilCoba.BERHENTI
+            VpnState.log("Handshake port $port tidak dijawab")
             runCatching { NativeCore.stop() }
             tutupSoketUdp()
-            jaringanBerubah = false
-            if (berjalan && percobaan > 0) {
-                if (!tidurBackoff(percobaan - 1)) break
+        }
+        return HasilCoba.GAGAL
+    }
+
+    private fun cobaMasque(identity: WarpIdentity): HasilCoba {
+        if (!identity.masqueSiap) {
+            VpnState.log("Material MASQUE belum ada, enrollment belum berhasil")
+            return HasilCoba.GAGAL
+        }
+        // Alamat tunnel MASQUE bisa berbeda dari WireGuard; bila beda
+        // dari TUN yang terpasang, TUN dibangun ulang sekali di sini.
+        val alamatV4 = identity.masqueAddressV4.ifBlank { identity.addressV4 }
+        val alamatV6 = identity.masqueAddressV6.ifBlank { identity.addressV6 }
+        if (alamatV4.substringBefore("/") != tunAlamatV4 ||
+            alamatV6.substringBefore("/") != tunAlamatV6
+        ) {
+            VpnState.log("Alamat tunnel MASQUE berbeda, membangun ulang TUN")
+            tun?.let { runCatching { it.close() } }
+            tun = null
+            if (!bangunTun(identity.copy(addressV4 = alamatV4, addressV6 = alamatV6))) {
+                VpnState.log("Gagal membangun ulang TUN untuk MASQUE")
+                return HasilCoba.GAGAL
             }
         }
-        runCatching { NativeCore.stop() }
-        tutupSoketUdp()
+        val endpointIp = identity.masqueEndpointV4.ifBlank { "162.159.198.1" }
+        val alamat = runCatching { InetAddress.getByName(endpointIp) }.getOrNull()
+            ?: return HasilCoba.GAGAL
+        VpnState.transportAktif = "MASQUE"
+        VpnState.endpointAktif = "consumer-masque.cloudflareclient.com"
+        VpnState.portAktif = 443
+        val pfd = buatSoketUdp(alamat, 443)
+        val tunFd = tun?.fd
+        if (pfd == null || tunFd == null) {
+            VpnState.log("Gagal membuat soket UDP MASQUE")
+            tutupSoketUdp()
+            return HasilCoba.GAGAL
+        }
+        VpnState.log("Menyambung MASQUE (HTTP/3 CONNECT-IP) ke $endpointIp:443")
+        val mulai = NativeCore.startMasque(
+            tunFd = tunFd,
+            udpFd = pfd.fd,
+            ecScalar = identity.masqueScalarBytes(),
+            ecPubPoint = identity.masquePubPointBytes(),
+            pinnedSpkiDer = identity.masquePinnedSpkiDer(),
+            sni = "consumer-masque.cloudflareclient.com",
+        )
+        if (!mulai) {
+            VpnState.log("Data plane MASQUE gagal dimulai")
+            tutupSoketUdp()
+            return HasilCoba.GAGAL
+        }
+        if (tungguHandshake()) {
+            VpnState.status = StatusTunnel.TERHUBUNG
+            VpnState.pesan = ""
+            VpnState.terhubungSejakMs = System.currentTimeMillis()
+            VpnState.log("Terhubung (MASQUE, port 443)")
+            pantauKoneksi(masque = true)
+            if (!berjalan) return HasilCoba.BERHENTI
+            VpnState.log("Koneksi MASQUE terputus, menyambung ulang tanpa membongkar TUN")
+            return HasilCoba.TERHUBUNG_LALU_PUTUS
+        }
+        if (!berjalan) return HasilCoba.BERHENTI
+        VpnState.log("MASQUE tidak terhubung (handshake/CONNECT tidak dijawab)")
+        return HasilCoba.GAGAL
     }
 
     /** Tunggu handshake pertama; false bila timeout / dihentikan / jaringan berubah. */
@@ -303,8 +424,8 @@ class WarpVpnService : VpnService() {
         return false
     }
 
-    /** Selama terhubung: perbarui statistik, deteksi handshake basi / handover. */
-    private fun pantauKoneksi() {
+    /** Selama terhubung: perbarui statistik, deteksi putus / handover. */
+    private fun pantauKoneksi(masque: Boolean) {
         while (berjalan && !jaringanBerubah) {
             val stats = NativeCore.stats()
             if (stats == null || stats.size < 4 || stats[3] == 0L) {
@@ -312,7 +433,9 @@ class WarpVpnService : VpnService() {
                 return
             }
             perbaruiStatistik(stats)
-            if (stats[2] > HANDSHAKE_BASI_DETIK) {
+            // Umur handshake WireGuard basi = peer hilang. Untuk MASQUE
+            // angka ini umur koneksi, bukan tanda basi.
+            if (!masque && stats[2] > HANDSHAKE_BASI_DETIK) {
                 VpnState.log("Handshake basi (${stats[2]} detik), menyambung ulang")
                 return
             }

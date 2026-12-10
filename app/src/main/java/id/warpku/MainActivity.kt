@@ -119,6 +119,8 @@ private fun WarpKuApp() {
         mutableStateOf(WarpIdentityStore.muat(context) != null)
     }
     var sibuk by remember { mutableStateOf(false) }
+    var modeTransport by remember { mutableStateOf(TransportPref.muat(context)) }
+    var transportAktif by remember { mutableStateOf(VpnState.transportAktif) }
     var infoAtur by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
 
@@ -131,6 +133,7 @@ private fun WarpKuApp() {
             pesan = VpnState.pesan
             endpoint = VpnState.endpointAktif
             portAktif = VpnState.portAktif
+            transportAktif = VpnState.transportAktif
             tx = VpnState.txBytes
             rx = VpnState.rxBytes
             kecepatanNaik = ((tx - txLalu).coerceAtLeast(0) * 8) / 1_000_000.0
@@ -227,6 +230,13 @@ private fun WarpKuApp() {
                     kecepatanNaik = kecepatanNaik,
                     endpoint = endpoint,
                     portAktif = portAktif,
+                    modeTransport = modeTransport,
+                    transportAktif = transportAktif,
+                    onPilihMode = { mode ->
+                        modeTransport = mode
+                        TransportPref.simpan(context, mode)
+                        VpnState.log("Mode transport: ${mode.label} (berlaku koneksi berikutnya)")
+                    },
                     onHubungkan = { hubungkan() },
                     onPutuskan = { putuskan() },
                 )
@@ -347,6 +357,9 @@ private fun LayarBeranda(
     kecepatanNaik: Double,
     endpoint: String,
     portAktif: Int,
+    modeTransport: ModeTransport,
+    transportAktif: String,
+    onPilihMode: (ModeTransport) -> Unit,
     onHubungkan: () -> Unit,
     onPutuskan: () -> Unit,
 ) {
@@ -414,11 +427,11 @@ private fun LayarBeranda(
                 val sub = when {
                     pesan.isNotBlank() -> pesan
                     aktif && VpnState.portAktif > 0 ->
-                        "WireGuard · ${VpnState.portAktif}" +
+                        "$transportAktif · ${VpnState.portAktif}" +
                             if (VpnState.terhubungSejakMs > 0)
                                 " · ${formatDurasi(System.currentTimeMillis() - VpnState.terhubungSejakMs)}"
                             else ""
-                    else -> "WireGuard · belum terhubung"
+                    else -> "${modeTransport.label} · belum terhubung"
                 }
                 Text(
                     sub,
@@ -432,31 +445,50 @@ private fun LayarBeranda(
         Spacer(Modifier.height(20.dp))
         Text("Transport", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = TeksUtama)
         Spacer(Modifier.height(10.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(22.dp))
-                    .background(Kartu)
-                    .border(2.dp, Mint, RoundedCornerShape(22.dp))
-                    .padding(vertical = 16.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Text("WireGuard", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = TeksUtama)
-                Text("aktif", fontSize = 13.sp, color = Mint)
-            }
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(22.dp))
-                    .background(Kartu)
-                    .padding(vertical = 16.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Text("MASQUE", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = TeksRedup)
-                Text("tahap 2", fontSize = 13.sp, color = TeksRedup)
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            ModeTransport.values().forEach { mode ->
+                val dipilih = modeTransport == mode
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(Kartu)
+                        .border(
+                            2.dp,
+                            if (dipilih) Mint else Color.Transparent,
+                            RoundedCornerShape(22.dp),
+                        )
+                        .clickable { onPilihMode(mode) }
+                        .padding(vertical = 14.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(
+                        mode.label,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (dipilih) TeksUtama else TeksRedup,
+                    )
+                    Text(
+                        when {
+                            dipilih && aktif && transportAktif == mode.label -> "aktif"
+                            dipilih -> "dipilih"
+                            mode == ModeTransport.OTOMATIS -> "WG lalu MASQUE"
+                            mode == ModeTransport.MASQUE -> "HTTP/3"
+                            else -> "UDP"
+                        },
+                        fontSize = 11.sp,
+                        color = if (dipilih) Mint else TeksRedup,
+                    )
+                }
             }
         }
+        Text(
+            "Otomatis: WireGuard dulu, pindah MASQUE bila semua port gagal. " +
+                "Pilihan berlaku pada koneksi berikutnya.",
+            fontSize = 12.sp,
+            color = TeksRedup,
+            modifier = Modifier.padding(top = 8.dp),
+        )
 
         Spacer(Modifier.height(14.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -524,7 +556,8 @@ private fun LayarRute(status: StatusTunnel) {
     ) {
         KartuDasar(modifier = Modifier.fillMaxWidth()) {
             BarisRute("Status", status.label)
-            BarisRute("Transport", "WireGuard")
+            BarisRute("Transport aktif", VpnState.transportAktif)
+            BarisRute("Mode", TransportPref.muat(context).label)
             BarisRute("Endpoint", VpnState.endpointAktif)
             BarisRute(
                 "Port aktif",

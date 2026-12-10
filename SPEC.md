@@ -63,3 +63,40 @@ MASQUE tahap 2".
 - Bug tampilan: header menabrak status bar; kartu Endpoint tetap "-"
   selama menyambung.
 - Daftar revisi A+B+C disampaikan, menunggu Gas user untuk v0.1.1.
+- **v0.1.1 RILIS 2026-12-11** atas "Gas terapkan A+B+C": race handshake
+  diperbaiki (running sejak engine dibuat + masa tenggang Kotlin 2 dtk),
+  header statusBarsPadding, endpoint+port tampil di Beranda. CI
+  48622594499 success, APK 18.531.781 byte SHA-256 a33609ab...696f,
+  signer cocok pin, code 2. Menunggu uji ulang handshake user.
+- **Uji lapangan v0.1.1 TERBUKTI 2026-12-11** (screenshot user):
+  handshake port 2408 langsung terhubung di detik yang sama, trafik
+  mengalir (total unduh 594,2 KB / unggah 111,9 KB saat screenshot),
+  header bersih dari status bar, endpoint+port tampil. Tahap 1 selesai.
+  Belum diuji: handover Wi-Fi<->data, port cadangan, Menahan rute.
+
+## Tahap 2 MASQUE — fakta protokol & sumber (2026-12-11)
+Clean-room: implementasi sendiri; fakta protokol dari sumber publik
+non-Lintas berikut:
+- usque (Diniboy1123/usque) README + RESEARCH.md + api/cloudflare.go +
+  internal/consts.go: enrollment = PATCH /v0a…/reg/{device_id} dengan
+  Bearer token identitas, body {key: base64 SPKI EC P-256,
+  key_type: "secp256r1", tunnel_type: "masque"}; respons config.peers[0]
+  berisi endpoint v4/v6 (port 0), public_key PEM endpoint untuk
+  pinning, dan alamat interface. SNI consumer-masque.cloudflareclient.com,
+  URI CONNECT https://cloudflareaccess.com, :protocol cf-connect-ip.
+  Sertifikat klien self-signed dibuat baru tiap koneksi (serial 0,
+  berlaku 24 jam). Server tidak mengiklankan rute/alamat CONNECT-IP;
+  paket IP langsung dikirim sebagai HTTP datagram.
+- connect-ip-go (fork Diniboy1123): payload datagram = Context ID
+  varint (0 untuk paket IP) + paket IP mentah (RFC 9484/9297).
+- RFC 9484 (CONNECT-IP), RFC 9297 (HTTP Datagrams/capsule),
+  dokumentasi quiche (h3 send_dgram/recv_dgram, with_boring_ssl_ctx_builder).
+Keputusan desain WarpKu:
+- Server menyimpan satu mode tunnel aktif per device, jadi berpindah
+  transport = enrollment ulang kunci transport itu pada identitas yang
+  sama (PATCH), tercatat di Log; kegagalan enrollment tidak mematikan
+  transport lain.
+- Mode Otomatis (bawaan): WireGuard semua port dulu, lalu MASQUE;
+  putaran penuh gagal -> Menahan rute + backoff, TUN tetap.
+- Pinning SPKI endpoint dari respons enrollment; sertifikat klien
+  self-signed per koneksi dari kunci EC tersimpan terenkripsi.

@@ -1,6 +1,6 @@
 package id.warpku
 
-/** Jembatan JNI ke data plane Rust (boringtun). */
+/** Jembatan JNI ke data plane Rust (boringtun + quiche). */
 object NativeCore {
     init {
         System.loadLibrary("warpku_core")
@@ -20,6 +20,19 @@ object NativeCore {
         privateKey: ByteArray,
         peerPublicKey: ByteArray,
         reserved: ByteArray,
+    ): Boolean
+
+    /**
+     * Mulai transport MASQUE (QUIC/HTTP3 CONNECT-IP). Soket UDP harus
+     * sudah di-protect() dan di-connect() ke endpoint:443.
+     */
+    external fun startMasque(
+        tunFd: Int,
+        udpFd: Int,
+        ecScalar: ByteArray,
+        ecPubPoint: ByteArray,
+        pinnedSpkiDer: ByteArray,
+        sni: String,
     ): Boolean
 
     external fun stop()

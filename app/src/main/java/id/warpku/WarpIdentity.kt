@@ -30,7 +30,33 @@ data class WarpIdentity(
     val endpointV6: String,
     val ports: List<Int>,
     val accountType: String,
+    // Material MASQUE (tahap 2). Kosong pada identitas lama v0.1.x;
+    // diisi saat enrollment pertama tanpa daftar ulang.
+    val masqueScalarB64: String = "",
+    val masquePubPointB64: String = "",
+    val masqueEndpointV4: String = "",
+    val masqueEndpointV6: String = "",
+    val masqueEndpointPubKeyPem: String = "",
+    val masqueAddressV4: String = "",
+    val masqueAddressV6: String = "",
+    /** Mode tunnel terakhir yang didaftarkan ke server: wireguard/masque. */
+    val enrolledType: String = "wireguard",
 ) {
+    val masqueSiap: Boolean
+        get() = masqueScalarB64.isNotBlank() && masqueEndpointPubKeyPem.isNotBlank()
+
+    fun masqueScalarBytes(): ByteArray = Base64.decode(masqueScalarB64, Base64.DEFAULT)
+    fun masquePubPointBytes(): ByteArray = Base64.decode(masquePubPointB64, Base64.DEFAULT)
+
+    /** Kunci publik endpoint MASQUE sebagai DER SPKI untuk pinning. */
+    fun masquePinnedSpkiDer(): ByteArray {
+        val b64 = masqueEndpointPubKeyPem
+            .replace("-----BEGIN PUBLIC KEY-----", "")
+            .replace("-----END PUBLIC KEY-----", "")
+            .replace("\s".toRegex(), "")
+        return runCatching { Base64.decode(b64, Base64.DEFAULT) }
+            .getOrDefault(ByteArray(0))
+    }
     fun privateKeyBytes(): ByteArray = Base64.decode(privateKeyB64, Base64.DEFAULT)
     fun peerPublicKeyBytes(): ByteArray = Base64.decode(peerPublicKeyB64, Base64.DEFAULT)
 
@@ -55,6 +81,14 @@ data class WarpIdentity(
         put("endpointV6", endpointV6)
         put("ports", JSONArray(ports))
         put("accountType", accountType)
+        put("masqueScalarB64", masqueScalarB64)
+        put("masquePubPointB64", masquePubPointB64)
+        put("masqueEndpointV4", masqueEndpointV4)
+        put("masqueEndpointV6", masqueEndpointV6)
+        put("masqueEndpointPubKeyPem", masqueEndpointPubKeyPem)
+        put("masqueAddressV4", masqueAddressV4)
+        put("masqueAddressV6", masqueAddressV6)
+        put("enrolledType", enrolledType)
     }
 
     companion object {
@@ -74,6 +108,14 @@ data class WarpIdentity(
                 endpointV6 = o.optString("endpointV6"),
                 ports = List(portsArr.length()) { portsArr.optInt(it) }.filter { it > 0 },
                 accountType = o.optString("accountType"),
+                masqueScalarB64 = o.optString("masqueScalarB64"),
+                masquePubPointB64 = o.optString("masquePubPointB64"),
+                masqueEndpointV4 = o.optString("masqueEndpointV4"),
+                masqueEndpointV6 = o.optString("masqueEndpointV6"),
+                masqueEndpointPubKeyPem = o.optString("masqueEndpointPubKeyPem"),
+                masqueAddressV4 = o.optString("masqueAddressV4"),
+                masqueAddressV6 = o.optString("masqueAddressV6"),
+                enrolledType = o.optString("enrolledType").ifBlank { "wireguard" },
             )
         }
     }
@@ -122,6 +164,46 @@ object WarpResponseParser {
                 .substringBefore("]:"),
             ports = ports.ifEmpty { PORT_BAWAAN },
             accountType = account?.optString("account_type") ?: "",
+        )
+    }
+
+    /** Hasil enrollment MASQUE/WireGuard dari respons PATCH /reg/{id}. */
+    data class HasilEnroll(
+        val endpointV4: String,
+        val endpointV6: String,
+        val endpointHost: String,
+        val peerPublicKey: String,
+        val ports: List<Int>,
+        val addressV4: String,
+        val addressV6: String,
+        val clientIdB64: String,
+    )
+
+    fun parseEnroll(body: String): HasilEnroll {
+        val root = JSONObject(body)
+        val config = root.optJSONObject("config")
+            ?: throw IllegalArgumentException("Respons enrollment tanpa config")
+        val addresses = config.optJSONObject("interface")
+            ?.optJSONObject("addresses") ?: JSONObject()
+        val peers = config.optJSONArray("peers")
+        val peer = if (peers != null && peers.length() > 0) peers.optJSONObject(0) else null
+            ?: throw IllegalArgumentException("Respons enrollment tanpa peer")
+        val endpoint = peer.optJSONObject("endpoint") ?: JSONObject()
+        val portsArr = endpoint.optJSONArray("ports")
+        return HasilEnroll(
+            endpointV4 = endpoint.optString("v4").substringBefore(":"),
+            endpointV6 = endpoint.optString("v6").removePrefix("[")
+                .substringBefore("]:"),
+            endpointHost = endpoint.optString("host").substringBefore(":"),
+            peerPublicKey = peer.optString("public_key"),
+            ports = if (portsArr != null && portsArr.length() > 0) {
+                List(portsArr.length()) { portsArr.optInt(it) }.filter { it > 0 }
+            } else {
+                emptyList()
+            },
+            addressV4 = addresses.optString("v4"),
+            addressV6 = addresses.optString("v6"),
+            clientIdB64 = config.optString("client_id"),
         )
     }
 }
