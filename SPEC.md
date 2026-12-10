@@ -100,3 +100,11 @@ Keputusan desain WarpKu:
   putaran penuh gagal -> Menahan rute + backoff, TUN tetap.
 - Pinning SPKI endpoint dari respons enrollment; sertifikat klien
   self-signed per koneksi dari kunci EC tersimpan terenkripsi.
+- **v0.2.0 RILIS 2026-12-11** (tahap 2 MASQUE): enrollment EC P-256 pada
+  identitas sama, transport quiche HTTP/3 CONNECT-IP, mode
+  Otomatis/WireGuard/MASQUE. CI 48629116757 success (run gagal
+  sebelumnya: API datagram quiche 0.30, PriorityUpdate, literal Stats,
+  escape regex Kotlin, resolusi plugin sesaat). APK 20.307.357 byte
+  SHA-256 794fdd66...ec9a cocok digest aset, signer cocok pin, code 3,
+  libquiche.so + libc++_shared.so ikut. Koneksi MASQUE asli BELUM
+  teruji lapangan — menunggu uji user (mode MASQUE lalu Hubungkan).
