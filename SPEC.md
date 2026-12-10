@@ -102,9 +102,16 @@ Keputusan desain WarpKu:
   self-signed per koneksi dari kunci EC tersimpan terenkripsi.
 - **v0.2.0 RILIS 2026-12-11** (tahap 2 MASQUE): enrollment EC P-256 pada
   identitas sama, transport quiche HTTP/3 CONNECT-IP, mode
-  Otomatis/WireGuard/MASQUE. CI 48629116757 success (run gagal
+  Otomatis/WireGuard/MASQUE. CI 48629116757 + 48630828795 success (run gagal
   sebelumnya: API datagram quiche 0.30, PriorityUpdate, literal Stats,
   escape regex Kotlin, resolusi plugin sesaat). APK 20.307.357 byte
-  SHA-256 794fdd66...ec9a cocok digest aset, signer cocok pin, code 3,
+  SHA-256 7ac16d41...4601 (aset final sesudah commit SPEC) cocok digest aset, signer cocok pin, code 3,
   libquiche.so + libc++_shared.so ikut. Koneksi MASQUE asli BELUM
   teruji lapangan — menunggu uji user (mode MASQUE lalu Hubungkan).
+- **Uji lapangan MASQUE v0.2.0 TERBUKTI 2026-12-11** (screenshot user):
+  enrollment mode MASQUE OK, CONNECT-IP ke 162.159.198.2:443 terhubung
+  2 detik, trafik mengalir (unduh 885,0 KB / unggah 149,9 KB). Tahap 2
+  selesai. Catatan tampilan: hostname endpoint panjang membungkus jelek
+  di Beranda (":44/3") dan Rute (label menempel nilai).
+- User meminta log crash (2026-12-11): daftar revisi v0.2.1 disampaikan,
+  menunggu Gas.

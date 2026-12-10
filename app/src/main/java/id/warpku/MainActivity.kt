@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -48,10 +49,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.Image
@@ -511,10 +515,16 @@ private fun LayarBeranda(
         Spacer(Modifier.height(14.dp))
         KartuDasar(modifier = Modifier.fillMaxWidth()) {
             Text("Endpoint", fontSize = 14.sp, color = TeksRedup)
+            val teksEndpoint =
+                if (portAktif > 0 && endpoint != "-") "$endpoint:$portAktif" else endpoint
             Text(
-                if (portAktif > 0 && endpoint != "-") "$endpoint:$portAktif" else endpoint,
+                titikPutus(teksEndpoint),
                 fontFamily = FontFamily.Monospace,
-                fontSize = 15.sp,
+                fontSize = when {
+                    teksEndpoint.length > 40 -> 12.sp
+                    teksEndpoint.length > 32 -> 13.sp
+                    else -> 15.sp
+                },
                 color = TeksUtama,
             )
         }
@@ -600,32 +610,139 @@ private fun BarisRute(label: String, nilai: String) {
         modifier = Modifier
             .fillMaxWidth()
             .padding(vertical = 5.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        Text(label, fontSize = 14.sp, color = TeksRedup)
         Text(
-            nilai,
-            fontFamily = FontFamily.Monospace,
+            label,
             fontSize = 14.sp,
+            color = TeksRedup,
+            modifier = Modifier.width(128.dp),
+        )
+        Spacer(Modifier.width(12.dp))
+        Text(
+            titikPutus(nilai),
+            fontFamily = FontFamily.Monospace,
+            fontSize = when {
+                nilai.length > 36 -> 11.sp
+                nilai.length > 26 -> 12.sp
+                else -> 14.sp
+            },
             color = TeksUtama,
+            textAlign = TextAlign.End,
+            modifier = Modifier.weight(1f),
         )
     }
 }
 
+/**
+ * Sisipkan zero-width space sesudah titik dan titik dua agar hostname /
+ * alamat IPv6 panjang membungkus pada batas segmen, bukan di tengah kata
+ * dan port tidak terpisah sendirian di baris bawah.
+ */
+private fun titikPutus(teks: String): String =
+    when {
+        teks.length <= 24 -> teks
+        // IPv6: putus sesudah titik dua antar segmen.
+        teks.count { it == ':' } >= 3 && !teks.contains('.') ->
+            teks.replace(":", ":\u200B")
+        // Hostname: putus sesudah titik; titik dua port dibiarkan agar
+        // port tidak terpisah sendirian dari host.
+        else -> teks.replace(".", ".\u200B")
+    }
+
 @Composable
 private fun LayarLog() {
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     var baris by remember { mutableStateOf(VpnState.logSnapshot()) }
+    var crash by remember { mutableStateOf(CrashLog.muatTerakhir(context)) }
+    var infoCrash by remember { mutableStateOf("") }
     LaunchedEffect(Unit) {
         while (true) {
             delay(1000)
             baris = VpnState.logSnapshot()
         }
     }
-    KartuDasar(modifier = Modifier.fillMaxSize()) {
-        if (baris.isEmpty()) {
-            Text("Belum ada catatan.", fontSize = 14.sp, color = TeksRedup)
-        } else {
-            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        KartuDasar(modifier = Modifier.fillMaxWidth()) {
+            Text(
+                "Crash terakhir",
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold,
+                color = TeksUtama,
+            )
+            Spacer(Modifier.height(6.dp))
+            val crashAda = crash
+            if (crashAda == null) {
+                Text(
+                    "Belum ada crash tercatat.",
+                    fontSize = 14.sp,
+                    color = TeksRedup,
+                )
+            } else {
+                Text(
+                    crashAda.waktu,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 13.sp,
+                    color = TeksRedup,
+                )
+                Text(
+                    crashAda.penyebab,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 13.sp,
+                    color = MerahLembut,
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    crashAda.isi.lineSequence().take(14).joinToString("\n"),
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 11.sp,
+                    color = TeksRedup,
+                    maxLines = 14,
+                )
+                Spacer(Modifier.height(12.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    TombolLogKecil("Salin", Modifier.weight(1f)) {
+                        clipboard.setText(AnnotatedString(crashAda.isi))
+                        infoCrash = "Log crash tersalin."
+                    }
+                    TombolLogKecil("Bagikan", Modifier.weight(1f)) {
+                        val kirim = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_SUBJECT, "Log crash WarpKu")
+                            putExtra(Intent.EXTRA_TEXT, crashAda.isi)
+                        }
+                        context.startActivity(
+                            Intent.createChooser(kirim, "Bagikan log crash")
+                        )
+                    }
+                    TombolLogKecil("Hapus", Modifier.weight(1f)) {
+                        CrashLog.hapusSemua(context)
+                        crash = null
+                        infoCrash = "Log crash dihapus."
+                    }
+                }
+            }
+            if (infoCrash.isNotBlank()) {
+                Spacer(Modifier.height(8.dp))
+                Text(infoCrash, fontSize = 13.sp, color = Mint)
+            }
+        }
+        KartuDasar(modifier = Modifier.fillMaxWidth()) {
+            Text(
+                "Log tunnel",
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold,
+                color = TeksUtama,
+            )
+            Spacer(Modifier.height(6.dp))
+            if (baris.isEmpty()) {
+                Text("Belum ada catatan.", fontSize = 14.sp, color = TeksRedup)
+            } else {
                 baris.forEach { line ->
                     Text(
                         line,
@@ -637,6 +754,22 @@ private fun LayarLog() {
                 }
             }
         }
+        Spacer(Modifier.height(8.dp))
+    }
+}
+
+@Composable
+private fun TombolLogKecil(label: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(50))
+            .background(KartuGelap)
+            .border(1.dp, Mint, RoundedCornerShape(50))
+            .clickable { onClick() }
+            .padding(vertical = 10.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(label, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Mint)
     }
 }
 
