@@ -118,7 +118,7 @@ object WarpResponseParser {
             peerPublicKeyB64 = peer.optString("public_key"),
             endpointHost = host,
             endpointV4 = endpoint.optString("v4").substringBefore(":"),
-            endpointV6 = endpoint.optString("v6").removeSurrounding("[", "]")
+            endpointV6 = endpoint.optString("v6").removePrefix("[")
                 .substringBefore("]:"),
             ports = ports.ifEmpty { PORT_BAWAAN },
             accountType = account?.optString("account_type") ?: "",
