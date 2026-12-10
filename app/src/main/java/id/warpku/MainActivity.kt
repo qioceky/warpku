@@ -316,7 +316,7 @@ private fun WarpKuApp() {
 @Composable
 private fun KartuDasar(
     modifier: Modifier = Modifier,
-    content: @Composable ColumnScopeContent,
+    content: ColumnScopeContent,
 ) {
     Column(
         modifier = modifier
