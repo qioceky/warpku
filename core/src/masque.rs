@@ -99,7 +99,8 @@ fn ec_key(scalar: &[u8; 32], pub_point: &[u8]) -> Option<PKey<boring::pkey::Priv
 fn self_signed_cert(pkey: &PKey<boring::pkey::Private>) -> Option<boring::x509::X509> {
     let mut builder = X509Builder::new().ok()?;
     builder.set_version(2).ok()?;
-    let serial = boring::asn1::Asn1Integer::from_bn(&BigNum::from_u32(0).ok()?).ok()?;
+    let serial_bn = BigNum::from_u32(0).ok()?;
+    let serial = boring::asn1::Asn1Integer::from_bn(&serial_bn).ok()?;
     builder.set_serial_number(&serial).ok()?;
     let not_before = Asn1Time::days_from_now(0).ok()?;
     let not_after = Asn1Time::days_from_now(1).ok()?;
@@ -328,27 +329,6 @@ fn pump_inner(
                             .is_ok()
                         {}
                     }
-                    Ok((_flow, quiche::h3::Event::Datagram)) => {
-                        loop {
-                            match h3_conn.recv_dgram(&mut conn, &mut in_buf) {
-                                Ok((len, _flow_id, flow_id_len)) => {
-                                    if len > flow_id_len {
-                                        if let Some(packet) =
-                                            unwrap_datagram(&in_buf[flow_id_len..len])
-                                        {
-                                            let packet = packet.to_vec();
-                                            crate::write_tun(tun_fd, &packet);
-                                            stats.rx.fetch_add(
-                                                packet.len() as u64,
-                                                Ordering::Relaxed,
-                                            );
-                                        }
-                                    }
-                                }
-                                Err(_) => break,
-                            }
-                        }
-                    }
                     Ok((stream_id, quiche::h3::Event::Finished)) => {
                         if Some(stream_id) == connect_stream {
                             return Some(());
@@ -361,6 +341,27 @@ fn pump_inner(
                     }
                     Ok((_, quiche::h3::Event::GoAway)) => return Some(()),
                     Err(quiche::h3::Error::Done) => break,
+                    Err(_) => break,
+                }
+            }
+        }
+
+        // Datagram CONNECT-IP masuk: varint quarter-stream-id +
+        // Context ID 0 + paket IP (quiche 0.30: datagram di level QUIC).
+        if terhubung_sejak.is_some() {
+            loop {
+                match conn.dgram_recv(&mut in_buf) {
+                    Ok(len) => {
+                        if let Some((_, used)) = decode_varint(&in_buf[..len]) {
+                            if let Some(packet) = unwrap_datagram(&in_buf[used..len]) {
+                                let packet = packet.to_vec();
+                                crate::write_tun(tun_fd, &packet);
+                                stats
+                                    .rx
+                                    .fetch_add(packet.len() as u64, Ordering::Relaxed);
+                            }
+                        }
+                    }
                     Err(_) => break,
                 }
             }
@@ -434,10 +435,13 @@ fn pump_inner(
                 if terhubung_sejak.is_none() {
                     continue;
                 }
-                if let (Some(h3_conn), Some(stream_id)) = (h3.as_mut(), connect_stream) {
-                    let payload = wrap_datagram(&in_buf[..n as usize]);
-                    // flow_id = quarter stream id.
-                    if h3_conn.send_dgram(&mut conn, stream_id / 4, &payload).is_ok() {
+                if let Some(stream_id) = connect_stream {
+                    // HTTP datagram: varint quarter-stream-id +
+                    // Context ID 0 + paket IP.
+                    let mut payload = Vec::with_capacity(n as usize + 2);
+                    encode_varint(stream_id / 4, &mut payload);
+                    payload.extend_from_slice(&wrap_datagram(&in_buf[..n as usize]));
+                    if conn.dgram_send(&payload).is_ok() {
                         stats.tx.fetch_add(n as u64, Ordering::Relaxed);
                     }
                 }
