@@ -1,0 +1,716 @@
+package id.warpku
+
+import android.Manifest
+import android.app.Activity
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.VpnService
+import android.os.Build
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.Image
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+
+// Gaya B — Dark Soft (pilihan user 2026-12-11)
+private val Latar = Color(0xFF262A38)
+private val Kartu = Color(0xFF34394A)
+private val KartuGelap = Color(0xFF2C3142)
+private val Mint = Color(0xFF6EE7B7)
+private val TeksUtama = Color(0xFFF1F5F9)
+private val TeksRedup = Color(0xFF94A3B8)
+private val TeksDiMint = Color(0xFF12201A)
+private val MerahLembut = Color(0xFFFCA5A5)
+
+private enum class Layar(val label: String) {
+    BERANDA("Beranda"), RUTE("Rute"), LOG("Log"), ATUR("Atur")
+}
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
+        }
+        setContent {
+            MaterialTheme(
+                colorScheme = darkColorScheme(
+                    background = Latar,
+                    surface = Kartu,
+                    primary = Mint,
+                    onBackground = TeksUtama,
+                    onSurface = TeksUtama,
+                )
+            ) {
+                WarpKuApp()
+            }
+        }
+    }
+}
+
+@Composable
+private fun WarpKuApp() {
+    val context = LocalContext.current
+    var layar by remember { mutableStateOf(Layar.BERANDA) }
+    var status by remember { mutableStateOf(VpnState.status) }
+    var pesan by remember { mutableStateOf(VpnState.pesan) }
+    var tx by remember { mutableLongStateOf(0L) }
+    var rx by remember { mutableLongStateOf(0L) }
+    var kecepatanTurun by remember { mutableStateOf(0.0) }
+    var kecepatanNaik by remember { mutableStateOf(0.0) }
+    var identitasAda by remember {
+        mutableStateOf(WarpIdentityStore.muat(context) != null)
+    }
+    var sibuk by remember { mutableStateOf(false) }
+    var infoAtur by remember { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
+
+    LaunchedEffect(Unit) {
+        var txLalu = VpnState.txBytes
+        var rxLalu = VpnState.rxBytes
+        while (true) {
+            delay(1000)
+            status = VpnState.status
+            pesan = VpnState.pesan
+            tx = VpnState.txBytes
+            rx = VpnState.rxBytes
+            kecepatanNaik = ((tx - txLalu).coerceAtLeast(0) * 8) / 1_000_000.0
+            kecepatanTurun = ((rx - rxLalu).coerceAtLeast(0) * 8) / 1_000_000.0
+            txLalu = tx
+            rxLalu = rx
+        }
+    }
+
+    fun mulaiTunnel() {
+        val intent = Intent(context, WarpVpnService::class.java)
+            .setAction(WarpVpnService.ACTION_MULAI)
+        context.startForegroundService(intent)
+    }
+
+    val izinVpn = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { hasil ->
+        if (hasil.resultCode == Activity.RESULT_OK) mulaiTunnel()
+        else VpnState.log("Izin VPN ditolak user")
+    }
+
+    fun hubungkan() {
+        if (sibuk) return
+        scope.launch {
+            sibuk = true
+            try {
+                if (WarpIdentityStore.muat(context) == null) {
+                    VpnState.log("Mendaftarkan identitas WARP ke Cloudflare")
+                    val identity = withContext(Dispatchers.IO) { WarpApi.daftar(context) }
+                    WarpIdentityStore.simpan(context, identity)
+                    identitasAda = true
+                    VpnState.log("Identitas WARP terdaftar")
+                }
+                val persiapan = VpnService.prepare(context)
+                if (persiapan != null) izinVpn.launch(persiapan) else mulaiTunnel()
+            } catch (e: Exception) {
+                VpnState.status = StatusTunnel.GAGAL
+                VpnState.pesan = e.message ?: "Registrasi gagal."
+                VpnState.log("Registrasi gagal: ${e.message}")
+            } finally {
+                sibuk = false
+            }
+        }
+    }
+
+    fun putuskan() {
+        context.startService(
+            Intent(context, WarpVpnService::class.java)
+                .setAction(WarpVpnService.ACTION_HENTIKAN)
+        )
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Latar)
+            .padding(horizontal = 20.dp)
+    ) {
+        Spacer(Modifier.height(28.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column {
+                Text("WarpKu", fontSize = 30.sp, fontWeight = FontWeight.Bold, color = TeksUtama)
+                Text("WARP tanpa ribet", fontSize = 15.sp, color = TeksRedup)
+            }
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(Kartu)
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
+            ) {
+                Text(
+                    "v${BuildConfig.VERSION_NAME}",
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 14.sp,
+                    color = TeksUtama,
+                )
+            }
+        }
+        Spacer(Modifier.height(20.dp))
+
+        Box(modifier = Modifier.weight(1f)) {
+            when (layar) {
+                Layar.BERANDA -> LayarBeranda(
+                    status = status,
+                    pesan = pesan,
+                    sibuk = sibuk,
+                    kecepatanTurun = kecepatanTurun,
+                    kecepatanNaik = kecepatanNaik,
+                    onHubungkan = { hubungkan() },
+                    onPutuskan = { putuskan() },
+                )
+                Layar.RUTE -> LayarRute(status)
+                Layar.LOG -> LayarLog()
+                Layar.ATUR -> LayarAtur(
+                    identitasAda = identitasAda,
+                    info = infoAtur,
+                    sibuk = sibuk,
+                    onDaftarUlang = {
+                        if (!sibuk) scope.launch {
+                            sibuk = true
+                            try {
+                                val identity =
+                                    withContext(Dispatchers.IO) { WarpApi.daftar(context) }
+                                WarpIdentityStore.simpan(context, identity)
+                                identitasAda = true
+                                infoAtur = "Identitas baru terdaftar. Putuskan lalu hubungkan lagi untuk memakainya."
+                                VpnState.log("Identitas didaftarkan ulang")
+                            } catch (e: Exception) {
+                                infoAtur = e.message ?: "Registrasi gagal."
+                            } finally {
+                                sibuk = false
+                            }
+                        }
+                    },
+                    onReset = {
+                        WarpIdentityStore.hapus(context)
+                        identitasAda = false
+                        infoAtur = "Identitas dihapus dari perangkat."
+                        VpnState.log("Identitas direset")
+                    },
+                    onCekUpdate = {
+                        if (!sibuk) scope.launch {
+                            sibuk = true
+                            infoAtur = try {
+                                withContext(Dispatchers.IO) { cekUpdate() }
+                            } catch (e: Exception) {
+                                "Cek update gagal: ${e.message}"
+                            } finally {
+                                sibuk = false
+                            }
+                        }
+                    },
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 14.dp)
+                .clip(RoundedCornerShape(28.dp))
+                .background(Kartu)
+                .padding(6.dp),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+        ) {
+            Layar.entries.forEach { item ->
+                val aktif = layar == item
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(if (aktif) KartuGelap else Color.Transparent)
+                        .clickable { layar = item }
+                        .padding(vertical = 8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Image(
+                        painter = painterResource(
+                            when (item) {
+                                Layar.BERANDA -> R.drawable.ic_home
+                                Layar.RUTE -> R.drawable.ic_route
+                                Layar.LOG -> R.drawable.ic_log
+                                Layar.ATUR -> R.drawable.ic_settings
+                            }
+                        ),
+                        contentDescription = item.label,
+                        modifier = Modifier.size(22.dp),
+                        colorFilter = androidx.compose.ui.graphics.ColorFilter.tint(
+                            if (aktif) Mint else TeksRedup
+                        ),
+                    )
+                    Text(
+                        item.label,
+                        fontSize = 12.sp,
+                        color = if (aktif) Mint else TeksRedup,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun KartuDasar(
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScopeContent,
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(26.dp))
+            .background(Kartu)
+            .padding(20.dp),
+        content = content,
+    )
+}
+
+private typealias ColumnScopeContent =
+    @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit
+
+@Composable
+private fun LayarBeranda(
+    status: StatusTunnel,
+    pesan: String,
+    sibuk: Boolean,
+    kecepatanTurun: Double,
+    kecepatanNaik: Double,
+    onHubungkan: () -> Unit,
+    onPutuskan: () -> Unit,
+) {
+    val terhubung = status == StatusTunnel.TERHUBUNG
+    val aktif = status != StatusTunnel.TERPUTUS && status != StatusTunnel.GAGAL
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+    ) {
+        KartuDasar(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Canvas(modifier = Modifier.size(150.dp)) {
+                        drawCircle(
+                            color = if (terhubung) Mint else TeksRedup,
+                            radius = size.minDimension / 2 - 6.dp.toPx(),
+                            style = Stroke(width = 7.dp.toPx()),
+                        )
+                        drawCircle(
+                            color = Color(0xFF26403A),
+                            radius = size.minDimension / 2 - 22.dp.toPx(),
+                        )
+                        val cx = size.width / 2
+                        val cy = size.height / 2
+                        val s = size.minDimension / 2
+                        val perisai = Path().apply {
+                            moveTo(cx, cy - s * 0.52f)
+                            lineTo(cx + s * 0.42f, cy - s * 0.34f)
+                            lineTo(cx + s * 0.42f, cy + s * 0.18f)
+                            lineTo(cx, cy + s * 0.56f)
+                            lineTo(cx - s * 0.42f, cy + s * 0.18f)
+                            lineTo(cx - s * 0.42f, cy - s * 0.34f)
+                            close()
+                        }
+                        drawPath(perisai, color = if (terhubung) Mint else TeksRedup)
+                        if (terhubung) {
+                            drawLine(
+                                TeksDiMint,
+                                Offset(cx - s * 0.20f, cy + s * 0.02f),
+                                Offset(cx - s * 0.06f, cy + s * 0.18f),
+                                strokeWidth = 9.dp.toPx(),
+                                cap = StrokeCap.Round,
+                            )
+                            drawLine(
+                                TeksDiMint,
+                                Offset(cx - s * 0.06f, cy + s * 0.18f),
+                                Offset(cx + s * 0.24f, cy - s * 0.20f),
+                                strokeWidth = 9.dp.toPx(),
+                                cap = StrokeCap.Round,
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(14.dp))
+                Text(
+                    if (sibuk) "Mendaftarkan identitas" else status.label,
+                    fontSize = 26.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (status == StatusTunnel.GAGAL) MerahLembut else TeksUtama,
+                )
+                val sub = when {
+                    pesan.isNotBlank() -> pesan
+                    aktif && VpnState.portAktif > 0 ->
+                        "WireGuard · ${VpnState.portAktif}" +
+                            if (VpnState.terhubungSejakMs > 0)
+                                " · ${formatDurasi(System.currentTimeMillis() - VpnState.terhubungSejakMs)}"
+                            else ""
+                    else -> "WireGuard · belum terhubung"
+                }
+                Text(
+                    sub,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 13.sp,
+                    color = TeksRedup,
+                )
+            }
+        }
+
+        Spacer(Modifier.height(20.dp))
+        Text("Transport", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = TeksUtama)
+        Spacer(Modifier.height(10.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(Kartu)
+                    .border(2.dp, Mint, RoundedCornerShape(22.dp))
+                    .padding(vertical = 16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text("WireGuard", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = TeksUtama)
+                Text("aktif", fontSize = 13.sp, color = Mint)
+            }
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(Kartu)
+                    .padding(vertical = 16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text("MASQUE", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = TeksRedup)
+                Text("tahap 2", fontSize = 13.sp, color = TeksRedup)
+            }
+        }
+
+        Spacer(Modifier.height(14.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            KartuDasar(modifier = Modifier.weight(1f)) {
+                Text("Unduh", fontSize = 14.sp, color = TeksRedup)
+                Text(
+                    "${formatMbps(kecepatanTurun)} Mbps",
+                    fontSize = 20.sp, fontWeight = FontWeight.Bold, color = TeksUtama,
+                )
+            }
+            KartuDasar(modifier = Modifier.weight(1f)) {
+                Text("Unggah", fontSize = 14.sp, color = TeksRedup)
+                Text(
+                    "${formatMbps(kecepatanNaik)} Mbps",
+                    fontSize = 20.sp, fontWeight = FontWeight.Bold, color = TeksUtama,
+                )
+            }
+        }
+
+        Spacer(Modifier.height(14.dp))
+        KartuDasar(modifier = Modifier.fillMaxWidth()) {
+            Text("Endpoint", fontSize = 14.sp, color = TeksRedup)
+            Text(
+                VpnState.endpointAktif,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 15.sp,
+                color = TeksUtama,
+            )
+        }
+
+        Spacer(Modifier.height(20.dp))
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(50))
+                .background(if (sibuk) Kartu else Mint)
+                .clickable(enabled = !sibuk) { if (aktif) onPutuskan() else onHubungkan() }
+                .padding(vertical = 18.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                when {
+                    sibuk -> "Mohon tunggu"
+                    aktif -> "Putuskan"
+                    else -> "Hubungkan"
+                },
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold,
+                color = if (sibuk) TeksRedup else TeksDiMint,
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+    }
+}
+
+@Composable
+private fun LayarRute(status: StatusTunnel) {
+    val context = LocalContext.current
+    val identity = remember(status) { WarpIdentityStore.muat(context) }
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        KartuDasar(modifier = Modifier.fillMaxWidth()) {
+            BarisRute("Status", status.label)
+            BarisRute("Transport", "WireGuard")
+            BarisRute("Endpoint", VpnState.endpointAktif)
+            BarisRute(
+                "Port aktif",
+                if (VpnState.portAktif > 0) VpnState.portAktif.toString() else "-",
+            )
+            BarisRute("Port cadangan", (identity?.ports ?: WarpResponseParser.PORT_BAWAAN)
+                .joinToString(", "))
+            BarisRute("DNS", "1.1.1.1, 1.0.0.1")
+            BarisRute("MTU", "1280")
+        }
+        KartuDasar(modifier = Modifier.fillMaxWidth()) {
+            Text("Alamat tunnel", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = TeksUtama)
+            Spacer(Modifier.height(8.dp))
+            BarisRute("IPv4", identity?.addressV4?.ifBlank { "-" } ?: "-")
+            BarisRute("IPv6", identity?.addressV6?.ifBlank { "-" } ?: "-")
+            BarisRute("Akun", identity?.accountType?.ifBlank { "-" } ?: "-")
+            BarisRute(
+                "Handshake terakhir",
+                when {
+                    VpnState.handshakeAgeDetik < 0 -> "belum ada"
+                    VpnState.handshakeAgeDetik == 0L -> "baru saja"
+                    else -> "${VpnState.handshakeAgeDetik} detik lalu"
+                },
+            )
+            BarisRute("Total unduh", formatByte(VpnState.rxBytes))
+            BarisRute("Total unggah", formatByte(VpnState.txBytes))
+        }
+        Text(
+            "Handover Wi-Fi dan data seluler tidak membongkar TUN; hanya " +
+                "transport yang menyambung ulang, jadi sesi yang berjalan tidak putus.",
+            fontSize = 13.sp,
+            color = TeksRedup,
+        )
+    }
+}
+
+@Composable
+private fun BarisRute(label: String, nilai: String) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 5.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(label, fontSize = 14.sp, color = TeksRedup)
+        Text(
+            nilai,
+            fontFamily = FontFamily.Monospace,
+            fontSize = 14.sp,
+            color = TeksUtama,
+        )
+    }
+}
+
+@Composable
+private fun LayarLog() {
+    var baris by remember { mutableStateOf(VpnState.logSnapshot()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(1000)
+            baris = VpnState.logSnapshot()
+        }
+    }
+    KartuDasar(modifier = Modifier.fillMaxSize()) {
+        if (baris.isEmpty()) {
+            Text("Belum ada catatan.", fontSize = 14.sp, color = TeksRedup)
+        } else {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                baris.forEach { line ->
+                    Text(
+                        line,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 12.sp,
+                        color = TeksUtama,
+                        modifier = Modifier.padding(vertical = 2.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LayarAtur(
+    identitasAda: Boolean,
+    info: String,
+    sibuk: Boolean,
+    onDaftarUlang: () -> Unit,
+    onReset: () -> Unit,
+    onCekUpdate: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        KartuDasar(modifier = Modifier.fillMaxWidth()) {
+            Text("Identitas WARP", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = TeksUtama)
+            Spacer(Modifier.height(6.dp))
+            Text(
+                if (identitasAda)
+                    "Terdaftar dan tersimpan terenkripsi di perangkat (Android Keystore)."
+                else
+                    "Belum terdaftar. Menekan Hubungkan akan mendaftarkan identitas baru langsung ke Cloudflare.",
+                fontSize = 14.sp,
+                color = TeksRedup,
+            )
+            Spacer(Modifier.height(14.dp))
+            TombolAtur("Daftar ulang identitas", aktif = !sibuk, onClick = onDaftarUlang)
+            Spacer(Modifier.height(10.dp))
+            TombolAtur("Reset identitas", aktif = !sibuk && identitasAda, onClick = onReset)
+        }
+        KartuDasar(modifier = Modifier.fillMaxWidth()) {
+            Text("Pembaruan", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = TeksUtama)
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "Versi terpasang ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}).",
+                fontSize = 14.sp,
+                color = TeksRedup,
+            )
+            Spacer(Modifier.height(14.dp))
+            TombolAtur("Cek update", aktif = !sibuk, onClick = onCekUpdate)
+        }
+        if (info.isNotBlank()) {
+            Text(info, fontSize = 14.sp, color = Mint)
+        }
+        Text(
+            "WarpKu tidak memakai akun, telemetry, atau backend sendiri. " +
+                "Registrasi dan trafik langsung ke Cloudflare WARP.",
+            fontSize = 13.sp,
+            color = TeksRedup,
+        )
+    }
+}
+
+@Composable
+private fun TombolAtur(label: String, aktif: Boolean, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(50))
+            .background(KartuGelap)
+            .border(1.dp, if (aktif) Mint else TeksRedup, RoundedCornerShape(50))
+            .clickable(enabled = aktif) { onClick() }
+            .padding(vertical = 13.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            label,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.Bold,
+            color = if (aktif) Mint else TeksRedup,
+        )
+    }
+}
+
+private fun formatMbps(nilai: Double): String =
+    String.format(java.util.Locale.US, "%.1f", nilai).replace('.', ',')
+
+private fun formatByte(byte: Long): String = when {
+    byte < 1024 -> "$byte B"
+    byte < 1024 * 1024 -> String.format(java.util.Locale.US, "%.1f KB", byte / 1024.0)
+    byte < 1024L * 1024 * 1024 ->
+        String.format(java.util.Locale.US, "%.1f MB", byte / (1024.0 * 1024))
+    else -> String.format(java.util.Locale.US, "%.2f GB", byte / (1024.0 * 1024 * 1024))
+}
+
+private fun formatDurasi(ms: Long): String {
+    val detik = ms / 1000
+    val jam = detik / 3600
+    val menit = (detik % 3600) / 60
+    val sisa = detik % 60
+    return String.format(java.util.Locale.US, "%02d:%02d:%02d", jam, menit, sisa)
+}
+
+private fun cekUpdate(): String {
+    val url = URL("https://api.github.com/repos/qioceky/warpku/releases/latest")
+    val conn = url.openConnection() as HttpURLConnection
+    try {
+        conn.connectTimeout = 15_000
+        conn.readTimeout = 15_000
+        conn.setRequestProperty("Accept", "application/vnd.github+json")
+        conn.setRequestProperty("User-Agent", "WarpKu/${BuildConfig.VERSION_NAME}")
+        if (conn.responseCode !in 200..299) {
+            return "Belum ada rilis yang bisa dicek (HTTP ${conn.responseCode})."
+        }
+        val body = conn.inputStream.bufferedReader().use { it.readText() }
+        val tag = JSONObject(body).optString("tag_name")
+        val terbaru = tag.removePrefix("v")
+        return if (terbaru.isNotBlank() && terbaru != BuildConfig.VERSION_NAME) {
+            "Update tersedia: $tag. Unduh dari halaman rilis GitHub qioceky/warpku."
+        } else {
+            "Sudah versi terbaru ($tag)."
+        }
+    } finally {
+        conn.disconnect()
+    }
+}

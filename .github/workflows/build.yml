@@ -1,0 +1,139 @@
+name: build-warpku
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Install SDK packages (compileSdk 35 + NDK)
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+
+      - name: Install Rust + cargo-ndk
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.cargo/bin/cargo-ndk
+            core/target
+          key: cargo-${{ runner.os }}-${{ hashFiles('core/Cargo.toml') }}
+
+      - name: Install cargo-ndk
+        run: |
+          if [ ! -x "$HOME/.cargo/bin/cargo-ndk" ]; then
+            cargo install cargo-ndk --locked
+          fi
+          cargo ndk --version
+
+      - name: Uji core Rust (logika murni)
+        run: cargo test --manifest-path core/Cargo.toml
+
+      - name: Build core Rust arm64-v8a
+        run: |
+          cargo ndk -t arm64-v8a -P 29 \
+            -o app/src/main/jniLibs \
+            build --release --manifest-path core/Cargo.toml
+          ls -lh app/src/main/jniLibs/arm64-v8a/
+
+      - name: Cache Gradle
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('gradle/libs.versions.toml', 'app/build.gradle') }}
+
+      # WarpKu: keystore tetap (JKS) dari secret sejak rilis pertama.
+      - name: Pulihkan keystore tetap dari secret
+        env:
+          WARPKU_KEYSTORE_BASE64: ${{ secrets.WARPKU_KEYSTORE_BASE64 }}
+          WARPKU_KEYSTORE_PASSWORD: ${{ secrets.WARPKU_KEYSTORE_PASSWORD }}
+          WARPKU_KEY_ALIAS: ${{ secrets.WARPKU_KEY_ALIAS }}
+          WARPKU_KEY_PASSWORD: ${{ secrets.WARPKU_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "${WARPKU_KEYSTORE_BASE64:-}" ]; then
+            echo "::error::Secret WARPKU_KEYSTORE_BASE64 belum diisi — build dibatalkan agar tidak bertanda tangan acak."
+            exit 1
+          fi
+          mkdir -p "$HOME/.android"
+          printf '%s' "$WARPKU_KEYSTORE_BASE64" | base64 --decode > "$HOME/.android/warpku.keystore"
+          test -s "$HOME/.android/warpku.keystore"
+          {
+            echo "WARPKU_STORE_FILE=$HOME/.android/warpku.keystore"
+            echo "WARPKU_STORE_PASSWORD=$WARPKU_KEYSTORE_PASSWORD"
+            echo "WARPKU_KEY_ALIAS=$WARPKU_KEY_ALIAS"
+            echo "WARPKU_KEY_PASSWORD=$WARPKU_KEY_PASSWORD"
+          } >> "$GITHUB_ENV"
+          echo "Keystore tetap dipulihkan ($(stat -c%s "$HOME/.android/warpku.keystore") byte)."
+
+      - name: Unit test + build release APK
+        run: ./gradlew :app:testDebugUnitTest :app:assembleRelease --stacktrace
+
+      - name: Verifikasi APK (paket, versi, sidik jari, komponen, .so)
+        env:
+          EXPECTED_SHA256: "768BCFB440F73D3B16CF946A40B299FBD16B95EC3C3DCB2A7EF4B3D57250D453"
+        run: |
+          set -euo pipefail
+          APK=$(find app/build/outputs/apk/release -name "*.apk" | head -1)
+          test -n "$APK"
+          echo "APK: $APK"
+          ls -lh "$APK"
+          sha256sum "$APK"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt2" dump badging "$APK" | head -3
+          "$ANDROID_HOME/build-tools/35.0.0/aapt2" dump badging "$APK" | grep -q "package: name='id.warpku'"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt2" dump permissions "$APK" || true
+          echo "--- komponen terdaftar ---"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt2" dump xmltree "$APK" --file AndroidManifest.xml | grep -E "E: (activity|service)" -A1 | head -40 || true
+          echo "--- pustaka native ---"
+          unzip -l "$APK" | grep -E "\.so" || true
+          unzip -l "$APK" | grep -q "lib/arm64-v8a/libwarpku_core.so"
+          APKSIGNER="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          echo "--- apksigner verify ---"
+          "$APKSIGNER" verify --print-certs "$APK"
+          FP=$("$APKSIGNER" verify --print-certs "$APK" | grep -i "SHA-256 digest" | head -1 | awk '{print $NF}' | tr -d ':' | tr 'a-f' 'A-F')
+          echo "Fingerprint SHA-256: $FP"
+          test -n "$FP"
+          if [ "$FP" != "$EXPECTED_SHA256" ]; then
+            echo "::error::Fingerprint ($FP) tidak cocok dengan keystore yang di-pin ($EXPECTED_SHA256)."
+            exit 1
+          fi
+          echo "Fingerprint COCOK dengan keystore yang di-pin."
+
+      - name: Terbitkan APK ke GitHub Release v0.1.0
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          APK=$(find app/build/outputs/apk/release -name "*.apk" | head -1)
+          test -n "$APK"
+          cp "$APK" WarpKu-v0.1.0.apk
+          sha256sum WarpKu-v0.1.0.apk > WarpKu-v0.1.0.apk.sha256
+          cat WarpKu-v0.1.0.apk.sha256
+          if gh release view v0.1.0 --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release upload v0.1.0 WarpKu-v0.1.0.apk WarpKu-v0.1.0.apk.sha256 --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create v0.1.0 WarpKu-v0.1.0.apk WarpKu-v0.1.0.apk.sha256 --repo "$GITHUB_REPOSITORY" --title "WarpKu v0.1.0" --notes-file release-notes/v0.1.0.md
+          fi
+          gh release view v0.1.0 --repo "$GITHUB_REPOSITORY" --json url,tagName,assets
