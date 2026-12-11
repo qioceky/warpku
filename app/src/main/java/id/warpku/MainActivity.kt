@@ -3,7 +3,11 @@ package id.warpku
 import android.Manifest
 import android.app.Activity
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.drawable.BitmapDrawable
 import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
@@ -59,6 +63,12 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material3.Checkbox
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -79,7 +89,7 @@ private val TeksDiMint = Color(0xFF12201A)
 private val MerahLembut = Color(0xFFFCA5A5)
 
 private enum class Layar(val label: String) {
-    BERANDA("Beranda"), RUTE("Rute"), LOG("Log"), ATUR("Atur")
+    BERANDA("Beranda"), RUTE("Rute"), APLIKASI("Aplikasi"), LOG("Log"), ATUR("Atur")
 }
 
 class MainActivity : ComponentActivity() {
@@ -124,6 +134,7 @@ private fun WarpKuApp() {
     }
     var sibuk by remember { mutableStateOf(false) }
     var modeTransport by remember { mutableStateOf(TransportPref.muat(context)) }
+    var konfigSplit by remember { mutableStateOf(SplitTunnelPref.muat(context)) }
     var transportAktif by remember { mutableStateOf(VpnState.transportAktif) }
     var infoAtur by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
@@ -235,6 +246,7 @@ private fun WarpKuApp() {
                     endpoint = endpoint,
                     portAktif = portAktif,
                     modeTransport = modeTransport,
+                    ringkasanSplit = SplitTunnel.ringkasan(konfigSplit),
                     transportAktif = transportAktif,
                     onPilihMode = { mode ->
                         modeTransport = mode
@@ -244,7 +256,19 @@ private fun WarpKuApp() {
                     onHubungkan = { hubungkan() },
                     onPutuskan = { putuskan() },
                 )
-                Layar.RUTE -> LayarRute(status)
+                Layar.RUTE -> LayarRute(status, SplitTunnel.ringkasan(konfigSplit))
+                Layar.APLIKASI -> LayarAplikasi(
+                    konfig = konfigSplit,
+                    terhubung = status != StatusTunnel.TERPUTUS,
+                    onUbah = { baru ->
+                        konfigSplit = baru
+                        SplitTunnelPref.simpan(context, baru)
+                        VpnState.log(
+                            "Split tunneling: ${SplitTunnel.ringkasan(baru)} " +
+                                "(berlaku koneksi berikutnya)"
+                        )
+                    },
+                )
                 Layar.LOG -> LayarLog()
                 Layar.ATUR -> LayarAtur(
                     identitasAda = identitasAda,
@@ -314,6 +338,7 @@ private fun WarpKuApp() {
                             when (item) {
                                 Layar.BERANDA -> R.drawable.ic_home
                                 Layar.RUTE -> R.drawable.ic_route
+                                Layar.APLIKASI -> R.drawable.ic_apps
                                 Layar.LOG -> R.drawable.ic_log
                                 Layar.ATUR -> R.drawable.ic_settings
                             }
@@ -362,6 +387,7 @@ private fun LayarBeranda(
     endpoint: String,
     portAktif: Int,
     modeTransport: ModeTransport,
+    ringkasanSplit: String,
     transportAktif: String,
     onPilihMode: (ModeTransport) -> Unit,
     onHubungkan: () -> Unit,
@@ -493,6 +519,12 @@ private fun LayarBeranda(
             color = TeksRedup,
             modifier = Modifier.padding(top = 8.dp),
         )
+        Spacer(Modifier.height(10.dp))
+        Text(
+            "Split tunneling: $ringkasanSplit",
+            fontSize = 13.sp,
+            color = TeksRedup,
+        )
 
         Spacer(Modifier.height(14.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -555,7 +587,7 @@ private fun LayarBeranda(
 }
 
 @Composable
-private fun LayarRute(status: StatusTunnel) {
+private fun LayarRute(status: StatusTunnel, ringkasanSplit: String) {
     val context = LocalContext.current
     val identity = remember(status) { WarpIdentityStore.muat(context) }
     Column(
@@ -575,6 +607,7 @@ private fun LayarRute(status: StatusTunnel) {
             )
             BarisRute("Port cadangan", (identity?.ports ?: WarpResponseParser.PORT_BAWAAN)
                 .joinToString(", "))
+            BarisRute("Split tunneling", ringkasanSplit)
             BarisRute("DNS", "1.1.1.1, 1.0.0.1")
             BarisRute("MTU", "1280")
         }
@@ -648,6 +681,217 @@ private fun titikPutus(teks: String): String =
         // port tidak terpisah sendirian dari host.
         else -> teks.replace(".", ".\u200B")
     }
+
+
+private data class InfoAplikasi(
+    val nama: String,
+    val paket: String,
+    val ikon: ImageBitmap?,
+)
+
+/** Layar split tunneling per-app: mode + daftar aplikasi terpasang. */
+@Composable
+private fun LayarAplikasi(
+    konfig: KonfigSplit,
+    terhubung: Boolean,
+    onUbah: (KonfigSplit) -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var cari by remember { mutableStateOf("") }
+    var daftar by remember { mutableStateOf<List<InfoAplikasi>>(emptyList()) }
+    var memuat by remember { mutableStateOf(true) }
+
+    LaunchedEffect(Unit) {
+        scope.launch {
+            val hasil = withContext(Dispatchers.IO) {
+                val pm = context.packageManager
+                pm.getInstalledApplications(0)
+                    .filter { (it.flags and ApplicationInfo.FLAG_SYSTEM) == 0 }
+                    .filter { it.packageName != context.packageName }
+                    .map { info ->
+                        val nama = pm.getApplicationLabel(info).toString()
+                        val ikon = runCatching {
+                            pm.getApplicationIcon(info.packageName).keBitmap()
+                        }.getOrNull()
+                        InfoAplikasi(nama, info.packageName, ikon)
+                    }
+                    .sortedBy { it.nama.lowercase() }
+            }
+            daftar = hasil
+            memuat = false
+        }
+    }
+
+    val tampil = remember(cari, daftar) {
+        if (cari.isBlank()) daftar
+        else daftar.filter {
+            it.nama.contains(cari, ignoreCase = true) ||
+                it.paket.contains(cari, ignoreCase = true)
+        }
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        Text(
+            "Split tunneling",
+            fontSize = 20.sp,
+            fontWeight = FontWeight.Bold,
+            color = TeksUtama,
+        )
+        Spacer(Modifier.height(6.dp))
+        Text(
+            "Atur aplikasi mana yang lewat VPN dan mana yang langsung " +
+                "ke internet. Perubahan berlaku pada koneksi berikutnya.",
+            fontSize = 13.sp,
+            color = TeksRedup,
+        )
+        if (terhubung) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "Sedang terhubung: perubahan berlaku setelah Putuskan " +
+                    "lalu Hubungkan lagi.",
+                fontSize = 13.sp,
+                color = Mint,
+            )
+        }
+        Spacer(Modifier.height(14.dp))
+        ModeSplit.values().forEach { mode ->
+            val dipilih = konfig.mode == mode
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(Kartu)
+                    .border(
+                        2.dp,
+                        if (dipilih) Mint else Color.Transparent,
+                        RoundedCornerShape(20.dp),
+                    )
+                    .clickable { onUbah(konfig.copy(mode = mode)) }
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        mode.label,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (dipilih) TeksUtama else TeksRedup,
+                    )
+                    Text(mode.keterangan, fontSize = 12.sp, color = TeksRedup)
+                }
+                if (dipilih) {
+                    Text("dipilih", fontSize = 12.sp, color = Mint)
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+        }
+        if (konfig.mode != ModeSplit.MATI) {
+            BasicTextField(
+                value = cari,
+                onValueChange = { cari = it },
+                singleLine = true,
+                textStyle = androidx.compose.ui.text.TextStyle(
+                    fontSize = 15.sp,
+                    color = TeksUtama,
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(50))
+                    .background(Kartu)
+                    .padding(horizontal = 18.dp, vertical = 13.dp),
+                decorationBox = { inner ->
+                    if (cari.isEmpty()) {
+                        Text("Cari aplikasi…", fontSize = 15.sp, color = TeksRedup)
+                    }
+                    inner()
+                },
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                if (memuat) "Memuat aplikasi…"
+                else "${tampil.size} aplikasi · " +
+                    "${konfig.paket.size} dipilih",
+                fontSize = 13.sp,
+                color = TeksRedup,
+            )
+            Spacer(Modifier.height(6.dp))
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                items(tampil, key = { it.paket }) { app ->
+                    val dipilih = app.paket in konfig.paket
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(Kartu)
+                            .clickable {
+                                val baru = if (dipilih) konfig.paket - app.paket
+                                else konfig.paket + app.paket
+                                onUbah(konfig.copy(paket = baru))
+                            }
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (app.ikon != null) {
+                            Image(
+                                bitmap = app.ikon,
+                                contentDescription = app.nama,
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(RoundedCornerShape(10.dp)),
+                            )
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(KartuGelap),
+                            )
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                app.nama,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = TeksUtama,
+                            )
+                            Text(
+                                app.paket,
+                                fontSize = 12.sp,
+                                color = TeksRedup,
+                            )
+                        }
+                        Checkbox(
+                            checked = dipilih,
+                            onCheckedChange = { centang ->
+                                val baru = if (centang) konfig.paket + app.paket
+                                else konfig.paket - app.paket
+                                onUbah(konfig.copy(paket = baru))
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun android.graphics.drawable.Drawable.keBitmap(): ImageBitmap {
+    if (this is BitmapDrawable && bitmap != null) return bitmap.asImageBitmap()
+    val bmp = Bitmap.createBitmap(
+        intrinsicWidth.coerceAtLeast(1),
+        intrinsicHeight.coerceAtLeast(1),
+        Bitmap.Config.ARGB_8888,
+    )
+    val kanvas = Canvas(bmp)
+    setBounds(0, 0, kanvas.width, kanvas.height)
+    draw(kanvas)
+    return bmp.asImageBitmap()
+}
 
 @Composable
 private fun LayarLog() {

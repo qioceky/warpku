@@ -131,3 +131,8 @@ Keputusan desain WarpKu:
   InterruptedException di pantauKoneksi Thread.sleep — hentikanSemua()
   meng-interrupt thread transport saat Putuskan, sleep tidak dijaga,
   exception lolos jadi crash. Daftar revisi v0.2.2 disampaikan.
+- **v0.2.2 RILIS 2026-12-11** atas "Gas terapkan A+B" (CI 48638851942
+  success, APK 20.328.069 byte SHA-256 ca384c17...5787, signer cocok
+  pin, code 5): tidurAman di semua sleep transport + penangkap crash
+  mengabaikan interrupt transport. Menunggu uji ulang user
+  hubungkan-putuskan tanpa crash baru.

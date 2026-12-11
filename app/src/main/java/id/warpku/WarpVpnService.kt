@@ -125,9 +125,35 @@ class WarpVpnService : VpnService() {
                 builder.addDnsServer("2606:4700:4700::1111")
             }
         }
-        // Aplikasi sendiri tidak ikut tunnel: API WARP dan cek update
-        // selalu lewat jaringan asli.
-        runCatching { builder.addDisallowedApplication(packageName) }
+        // Split tunneling per-app (lihat SplitTunnel.kt): satu mode saja
+        // per koneksi — Android menolak allowed dan disallowed dicampur.
+        // WarpKu sendiri selalu di luar tunnel: pada mode KECUALIKAN/MATI
+        // lewat addDisallowedApplication, pada mode HANYA karena paketnya
+        // tidak masuk daftar allowed — jadi API WARP dan cek update
+        // tetap lewat jaringan asli.
+        val split = SplitTunnelPref.muat(this)
+        if (SplitTunnel.pakaiAllowed(split)) {
+            var diterapkan = 0
+            for (paket in SplitTunnel.daftarEfektif(split)) {
+                if (runCatching { builder.addAllowedApplication(paket) }.isSuccess) {
+                    diterapkan++
+                }
+            }
+            VpnState.log(
+                "Split tunneling: $diterapkan aplikasi lewat VPN, sisanya langsung"
+            )
+        } else {
+            runCatching { builder.addDisallowedApplication(packageName) }
+            if (SplitTunnel.pakaiDisallowed(split)) {
+                var diterapkan = 0
+                for (paket in SplitTunnel.daftarEfektif(split)) {
+                    if (runCatching { builder.addDisallowedApplication(paket) }.isSuccess) {
+                        diterapkan++
+                    }
+                }
+                VpnState.log("Split tunneling: $diterapkan aplikasi dikecualikan dari VPN")
+            }
+        }
         tun = builder.establish()
         if (tun != null) {
             tunAlamatV4 = v4
