@@ -136,3 +136,12 @@ Keputusan desain WarpKu:
   pin, code 5): tidurAman di semua sleep transport + penangkap crash
   mengabaikan interrupt transport. Menunggu uji ulang user
   hubungkan-putuskan tanpa crash baru.
+- **v0.3.0 RILIS 2026-12-11** atas "Gas split tunneling per-app" (CI
+  48694673497 success sesudah 2 gagal resolusi plugin Gradle transien
+  + rerun; APK 20.366.733 byte SHA-256 5259494d...9100, signer cocok
+  pin, code 6): tab baru "Aplikasi" — mode Mati (bawaan) / Kecualikan
+  / Hanya yang dipilih, daftar aplikasi non-sistem + ikon + cari,
+  tersimpan lokal, diterapkan di VpnService.Builder (satu mode per
+  koneksi, WarpKu sendiri selalu di luar tunnel), perubahan berlaku
+  koneksi berikutnya, ringkasan di Beranda/Rute. Unit test mode +
+  validasi campuran. Belum teruji lapangan.
