@@ -254,21 +254,35 @@ class WarpVpnService : VpnService() {
     private fun loopTransport(identityAwal: WarpIdentity) {
         var identity = identityAwal
         val mode = TransportPref.muat(this)
+        val autoUlang = AutoReconnectPref.muat(this)
         val urutan = when (mode) {
             ModeTransport.WIREGUARD -> listOf(false)
             ModeTransport.MASQUE -> listOf(true)
             ModeTransport.OTOMATIS -> listOf(false, true)
         }
-        var putaranGagal = 0
+        // Gagal berturut-turut sejak terakhir terhubung: putaran gagal
+        // maupun putus sesudah terhubung sama-sama menaikkan hitungan,
+        // supaya backoff tumbuh (2, 4, 8, 16, 30 detik) dan setelah 10
+        // kali masuk tahan panjang 60 detik. Berhasil terhubung mereset.
+        var gagalBeruntun = 0
         var pernahTerhubung = false
         while (berjalan) {
             var adaYangTerhubung = false
             for (masque in urutan) {
                 if (!berjalan) break
                 VpnState.status = when {
-                    putaranGagal > 0 -> StatusTunnel.MENAHAN_RUTE
-                    pernahTerhubung -> StatusTunnel.MENYAMBUNG_ULANG
+                    gagalBeruntun >= AutoReconnect.AMBANG_TAHAN_PANJANG ->
+                        StatusTunnel.MENAHAN_RUTE
+                    gagalBeruntun > 0 && pernahTerhubung ->
+                        StatusTunnel.MENYAMBUNG_ULANG
+                    gagalBeruntun > 0 -> StatusTunnel.MENAHAN_RUTE
                     else -> StatusTunnel.MENYAMBUNG
+                }
+                if (gagalBeruntun > 0) {
+                    VpnState.percobaanUlang = gagalBeruntun
+                    VpnState.pesan = AutoReconnect.pesanPercobaan(
+                        gagalBeruntun, VpnState.alasanPutus
+                    )
                 }
                 // Enrollment mode transport ke server (identitas sama).
                 val sebelum = identity
@@ -297,7 +311,8 @@ class WarpVpnService : VpnService() {
                     HasilCoba.TERHUBUNG_LALU_PUTUS -> {
                         adaYangTerhubung = true
                         pernahTerhubung = true
-                        putaranGagal = 0
+                        gagalBeruntun++
+                        VpnState.percobaanUlang = gagalBeruntun
                     }
                     HasilCoba.BERHENTI -> return
                     HasilCoba.GAGAL -> Unit
@@ -308,17 +323,66 @@ class WarpVpnService : VpnService() {
                 if (!berjalan) break
                 if (jaringanBerubah) break
             }
+            // Jaringan berubah saat percobaan berjalan: sambung ulang
+            // langsung, jangan tunggu backoff penuh.
+            val jaringanBaruSajaBerubah = jaringanBerubah
             jaringanBerubah = false
             if (!berjalan) break
-            if (!adaYangTerhubung) {
-                putaranGagal++
-                VpnState.status = StatusTunnel.MENAHAN_RUTE
-                VpnState.log("Semua transport gagal, menahan rute dan mencoba lagi")
-                if (!tidurBackoff(putaranGagal - 1)) break
+            if (jaringanBaruSajaBerubah) {
+                // Perubahan jaringan bukan "putus": sambung ulang
+                // langsung meski saklar mati, tanpa tunggu backoff.
+                VpnState.log("Jaringan berubah, menyambung ulang langsung")
+            } else if (!autoUlang) {
+                // Saklar mati: perilaku lama — putus berarti Terputus,
+                // user menekan Hubungkan lagi bila mau.
+                val alasan = if (adaYangTerhubung) {
+                    "Koneksi putus (${VpnState.alasanPutus}). " +
+                        "Sambung ulang otomatis mati di Atur."
+                } else {
+                    "Semua transport gagal. " +
+                        "Sambung ulang otomatis mati di Atur."
+                }
+                berhentiKeTerputus(alasan)
+                return
+            } else {
+                if (!adaYangTerhubung) {
+                    gagalBeruntun++
+                    VpnState.percobaanUlang = gagalBeruntun
+                }
+                val tahanPanjang =
+                    AutoReconnect.tahanPanjang(gagalBeruntun)
+                VpnState.status = if (tahanPanjang) {
+                    StatusTunnel.MENAHAN_RUTE
+                } else if (pernahTerhubung) {
+                    StatusTunnel.MENYAMBUNG_ULANG
+                } else {
+                    StatusTunnel.MENAHAN_RUTE
+                }
+                VpnState.pesan = AutoReconnect.pesanPercobaan(
+                    gagalBeruntun, VpnState.alasanPutus
+                )
+                if (tahanPanjang) {
+                    VpnState.log(
+                        "Menahan rute — $gagalBeruntun kali gagal " +
+                            "berturut-turut, mencoba lagi dalam " +
+                            "${AutoReconnect.JEDA_TAHAN_PANJANG_DETIK} detik"
+                    )
+                } else {
+                    VpnState.log("Semua transport gagal, menahan rute dan mencoba lagi")
+                }
+                if (!tidurBackoff(gagalBeruntun)) break
             }
         }
         runCatching { NativeCore.stop() }
         tutupSoketUdp()
+    }
+
+    /** Berhenti ke Terputus (saklar sambung ulang mati): TUN ditutup bersih. */
+    private fun berhentiKeTerputus(alasan: String) {
+        hentikanSemua()
+        VpnState.pesan = alasan
+        VpnState.log(alasan)
+        stopSelf()
     }
 
     private fun cobaWireGuardSemuaPort(identity: WarpIdentity): HasilCoba {
@@ -357,11 +421,18 @@ class WarpVpnService : VpnService() {
             if (tungguHandshake()) {
                 VpnState.status = StatusTunnel.TERHUBUNG
                 VpnState.pesan = ""
+                VpnState.percobaanUlang = 0
+                VpnState.alasanPutus = ""
                 VpnState.terhubungSejakMs = System.currentTimeMillis()
                 VpnState.log("Terhubung (WireGuard, port $port)")
-                pantauKoneksi(masque = false)
+                val alasan = pantauKoneksi(masque = false)
                 if (!berjalan) return HasilCoba.BERHENTI
-                VpnState.log("Koneksi terputus, menyambung ulang tanpa membongkar TUN")
+                if (alasan != null) VpnState.alasanPutus = alasan
+                VpnState.log(
+                    "Koneksi terputus" +
+                        (alasan?.let { " ($it)" } ?: "") +
+                        ", menyambung ulang tanpa membongkar TUN"
+                )
                 return HasilCoba.TERHUBUNG_LALU_PUTUS
             }
             if (!berjalan) return HasilCoba.BERHENTI
@@ -422,11 +493,18 @@ class WarpVpnService : VpnService() {
         if (tungguHandshake()) {
             VpnState.status = StatusTunnel.TERHUBUNG
             VpnState.pesan = ""
+            VpnState.percobaanUlang = 0
+            VpnState.alasanPutus = ""
             VpnState.terhubungSejakMs = System.currentTimeMillis()
             VpnState.log("Terhubung (MASQUE, port 443)")
-            pantauKoneksi(masque = true)
+            val alasan = pantauKoneksi(masque = true)
             if (!berjalan) return HasilCoba.BERHENTI
-            VpnState.log("Koneksi MASQUE terputus, menyambung ulang tanpa membongkar TUN")
+            if (alasan != null) VpnState.alasanPutus = alasan
+            VpnState.log(
+                "Koneksi MASQUE terputus" +
+                    (alasan?.let { " ($it)" } ?: "") +
+                    ", menyambung ulang tanpa membongkar TUN"
+            )
             return HasilCoba.TERHUBUNG_LALU_PUTUS
         }
         if (!berjalan) return HasilCoba.BERHENTI
@@ -450,23 +528,30 @@ class WarpVpnService : VpnService() {
         return false
     }
 
-    /** Selama terhubung: perbarui statistik, deteksi putus / handover. */
-    private fun pantauKoneksi(masque: Boolean) {
+    /**
+     * Selama terhubung: perbarui statistik, deteksi putus / handover.
+     * Mengembalikan alasan putusnya, atau null bila dihentikan bersih
+     * (Putuskan) — alasan ini ditampilkan sebagai
+     * "Menyambung ulang (percobaan N) — <alasan>".
+     */
+    private fun pantauKoneksi(masque: Boolean): String? {
         while (berjalan && !jaringanBerubah) {
             val stats = NativeCore.stats()
             if (stats == null || stats.size < 4 || stats[3] == 0L) {
                 VpnState.log("Data plane berhenti")
-                return
+                return "data plane berhenti"
             }
             perbaruiStatistik(stats)
             // Umur handshake WireGuard basi = peer hilang. Untuk MASQUE
             // angka ini umur koneksi, bukan tanda basi.
             if (!masque && stats[2] > HANDSHAKE_BASI_DETIK) {
                 VpnState.log("Handshake basi (${stats[2]} detik), menyambung ulang")
-                return
+                return "handshake basi (${stats[2]} detik)"
             }
-            if (!tidurAman(1000)) return
+            if (!tidurAman(1000)) return null
         }
+        if (!berjalan) return null
+        return "jaringan berubah"
     }
 
     /**
@@ -488,12 +573,21 @@ class WarpVpnService : VpnService() {
         VpnState.handshakeAgeDetik = stats[2]
     }
 
-    private fun tidurBackoff(percobaan: Int): Boolean {
-        val detik = minOf(30L, 2L shl minOf(percobaan, 4))
+    /**
+     * Tunggu jeda backoff sebelum percobaan ke-[percobaanKe] (1-based).
+     * Jeda mengikuti AutoReconnect (2, 4, 8, 16, 30 detik; 60 detik
+     * setelah 10 kali gagal). Bila jaringan kembali saat menunggu,
+     * langsung lanjut — jangan tunggu sisa backoff.
+     */
+    private fun tidurBackoff(percobaanKe: Int): Boolean {
+        val detik = AutoReconnect.jedaDetik(percobaanKe)
         var sisa = detik * 1000
         while (sisa > 0 && berjalan && !jaringanBerubah) {
             if (!tidurAman(minOf(250L, sisa))) break
             sisa -= 250
+        }
+        if (jaringanBerubah && berjalan) {
+            VpnState.log("Jaringan kembali, mempercepat percobaan berikutnya")
         }
         jaringanBerubah = false
         return berjalan

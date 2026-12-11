@@ -67,6 +67,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import kotlinx.coroutines.Dispatchers
@@ -134,6 +136,7 @@ private fun WarpKuApp() {
     }
     var sibuk by remember { mutableStateOf(false) }
     var modeTransport by remember { mutableStateOf(TransportPref.muat(context)) }
+    var sambungUlang by remember { mutableStateOf(AutoReconnectPref.muat(context)) }
     var konfigSplit by remember { mutableStateOf(SplitTunnelPref.muat(context)) }
     var transportAktif by remember { mutableStateOf(VpnState.transportAktif) }
     var infoAtur by remember { mutableStateOf("") }
@@ -274,6 +277,16 @@ private fun WarpKuApp() {
                     identitasAda = identitasAda,
                     info = infoAtur,
                     sibuk = sibuk,
+                    sambungUlang = sambungUlang,
+                    onUbahSambungUlang = { aktif ->
+                        sambungUlang = aktif
+                        AutoReconnectPref.simpan(context, aktif)
+                        VpnState.log(
+                            "Sambung ulang otomatis: " +
+                                if (aktif) "aktif" else "mati" +
+                                " (berlaku koneksi berikutnya)"
+                        )
+                    },
                     onDaftarUlang = {
                         if (!sibuk) scope.launch {
                             sibuk = true
@@ -1022,6 +1035,8 @@ private fun LayarAtur(
     identitasAda: Boolean,
     info: String,
     sibuk: Boolean,
+    sambungUlang: Boolean,
+    onUbahSambungUlang: (Boolean) -> Unit,
     onDaftarUlang: () -> Unit,
     onReset: () -> Unit,
     onCekUpdate: () -> Unit,
@@ -1047,6 +1062,36 @@ private fun LayarAtur(
             TombolAtur("Daftar ulang identitas", aktif = !sibuk, onClick = onDaftarUlang)
             Spacer(Modifier.height(10.dp))
             TombolAtur("Reset identitas", aktif = !sibuk && identitasAda, onClick = onReset)
+        }
+        KartuDasar(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Sambung ulang otomatis", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = TeksUtama)
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "Bila koneksi putus, WarpKu menyambung ulang sendiri " +
+                            "(jeda 2–30 detik, 60 detik setelah 10 kali gagal). " +
+                            "Perubahan berlaku pada koneksi berikutnya.",
+                        fontSize = 14.sp,
+                        color = TeksRedup,
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                Switch(
+                    checked = sambungUlang,
+                    onCheckedChange = onUbahSambungUlang,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = TeksDiMint,
+                        checkedTrackColor = Mint,
+                        uncheckedThumbColor = TeksRedup,
+                        uncheckedTrackColor = KartuGelap,
+                    ),
+                )
+            }
         }
         KartuDasar(modifier = Modifier.fillMaxWidth()) {
             Text("Pembaruan", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = TeksUtama)

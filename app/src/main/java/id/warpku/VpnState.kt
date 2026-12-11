@@ -52,6 +52,10 @@ object VpnState {
     @Volatile var rxBytes: Long = 0
     @Volatile var handshakeAgeDetik: Long = -1
     @Volatile var terhubungSejakMs: Long = 0
+    /** Percobaan sambung ulang ke-N sejak terakhir terhubung (0 = belum ada). */
+    @Volatile var percobaanUlang: Int = 0
+    /** Alasan putusnya koneksi terakhir, untuk subjudul Beranda/Log. */
+    @Volatile var alasanPutus: String = ""
 
     private val logLines = ArrayDeque<String>()
     private val jam = SimpleDateFormat("HH:mm:ss", Locale.US)
@@ -70,5 +74,7 @@ object VpnState {
         rxBytes = 0
         handshakeAgeDetik = -1
         terhubungSejakMs = 0
+        percobaanUlang = 0
+        alasanPutus = ""
     }
 }
