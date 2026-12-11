@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.drawable.BitmapDrawable
+import android.net.Uri
 import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
@@ -76,9 +77,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.withContext
-import org.json.JSONObject
-import java.net.HttpURLConnection
-import java.net.URL
 
 // Gaya B — Dark Soft (pilihan user 2026-12-11)
 private val Latar = Color(0xFF262A38)
@@ -138,6 +136,13 @@ private fun WarpKuApp() {
     var modeTransport by remember { mutableStateOf(TransportPref.muat(context)) }
     var sambungUlang by remember { mutableStateOf(AutoReconnectPref.muat(context)) }
     var konfigSplit by remember { mutableStateOf(SplitTunnelPref.muat(context)) }
+    var konfigDns by remember { mutableStateOf(DnsPref.muat(context)) }
+    var cekOtomatis by remember { mutableStateOf(UpdatePref.cekOtomatis(context)) }
+    var updateInfo by remember { mutableStateOf<InfoUpdate?>(null) }
+    var statHariIni by remember { mutableStateOf(0L to 0L) }
+    var stat7Hari by remember { mutableStateOf(0L to 0L) }
+    val sampel = remember { SampelKecepatan() }
+    var sampelDaftar by remember { mutableStateOf(emptyList<Pair<Double, Double>>()) }
     var transportAktif by remember { mutableStateOf(VpnState.transportAktif) }
     var infoAtur by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
@@ -156,8 +161,35 @@ private fun WarpKuApp() {
             rx = VpnState.rxBytes
             kecepatanNaik = ((tx - txLalu).coerceAtLeast(0) * 8) / 1_000_000.0
             kecepatanTurun = ((rx - rxLalu).coerceAtLeast(0) * 8) / 1_000_000.0
+            sampel.tambah(kecepatanTurun, kecepatanNaik)
+            sampelDaftar = sampel.daftar()
+            if (status == StatusTunnel.TERHUBUNG) {
+                StatistikHarian.catat(
+                    context,
+                    (rx - rxLalu).coerceAtLeast(0),
+                    (tx - txLalu).coerceAtLeast(0),
+                )
+            }
+            val petaStat = StatistikHarian.muat(context)
+            statHariIni = StatistikHarian.totalHari(petaStat, StatistikHarian.hariIni())
+            stat7Hari = StatistikHarian.total7Hari(petaStat, StatistikHarian.hariIni())
             txLalu = tx
             rxLalu = rx
+        }
+    }
+
+    // 7. Cek update otomatis sekali saat dibuka — hanya bila saklar di
+    // Atur aktif; saat mati tidak ada pengecekan jaringan untuk update.
+    LaunchedEffect("cek-update") {
+        if (!UpdatePref.cekOtomatis(context)) return@LaunchedEffect
+        val hasil = runCatching {
+            withContext(Dispatchers.IO) { UpdateChecker.periksa() }
+        }.getOrNull() ?: return@LaunchedEffect
+        if (hasil.tag.isNotBlank() &&
+            UpdateChecker.lebihBaru(BuildConfig.VERSION_NAME, hasil.tag) &&
+            hasil.tag != UpdatePref.abaikanTag(context)
+        ) {
+            updateInfo = hasil
         }
     }
 
@@ -251,6 +283,21 @@ private fun WarpKuApp() {
                     modeTransport = modeTransport,
                     ringkasanSplit = SplitTunnel.ringkasan(konfigSplit),
                     transportAktif = transportAktif,
+                    sampel = sampelDaftar,
+                    statHariIni = statHariIni,
+                    stat7Hari = stat7Hari,
+                    updateInfo = updateInfo,
+                    onLihatUpdate = { info ->
+                        runCatching {
+                            context.startActivity(
+                                Intent(Intent.ACTION_VIEW, Uri.parse(info.url))
+                            )
+                        }
+                    },
+                    onAbaikanUpdate = { info ->
+                        UpdatePref.simpanAbaikanTag(context, info.tag)
+                        updateInfo = null
+                    },
                     onPilihMode = { mode ->
                         modeTransport = mode
                         TransportPref.simpan(context, mode)
@@ -259,7 +306,11 @@ private fun WarpKuApp() {
                     onHubungkan = { hubungkan() },
                     onPutuskan = { putuskan() },
                 )
-                Layar.RUTE -> LayarRute(status, SplitTunnel.ringkasan(konfigSplit))
+                Layar.RUTE -> LayarRute(
+                    status,
+                    SplitTunnel.ringkasan(konfigSplit),
+                    DnsUtil.ringkasan(konfigDns),
+                )
                 Layar.APLIKASI -> LayarAplikasi(
                     konfig = konfigSplit,
                     terhubung = status != StatusTunnel.TERPUTUS,
@@ -277,6 +328,22 @@ private fun WarpKuApp() {
                     identitasAda = identitasAda,
                     info = infoAtur,
                     sibuk = sibuk,
+                    konfigDns = konfigDns,
+                    onUbahDns = { baru ->
+                        konfigDns = baru
+                        DnsPref.simpan(context, baru)
+                        VpnState.log(
+                            "DNS: ${DnsUtil.ringkasan(baru)} (berlaku koneksi berikutnya)"
+                        )
+                    },
+                    cekOtomatis = cekOtomatis,
+                    onUbahCekOtomatis = { aktif ->
+                        cekOtomatis = aktif
+                        UpdatePref.simpanCekOtomatis(context, aktif)
+                        VpnState.log(
+                            "Cek update otomatis: " + if (aktif) "aktif" else "mati"
+                        )
+                    },
                     sambungUlang = sambungUlang,
                     onUbahSambungUlang = { aktif ->
                         sambungUlang = aktif
@@ -402,6 +469,12 @@ private fun LayarBeranda(
     modeTransport: ModeTransport,
     ringkasanSplit: String,
     transportAktif: String,
+    sampel: List<Pair<Double, Double>>,
+    statHariIni: Pair<Long, Long>,
+    stat7Hari: Pair<Long, Long>,
+    updateInfo: InfoUpdate?,
+    onLihatUpdate: (InfoUpdate) -> Unit,
+    onAbaikanUpdate: (InfoUpdate) -> Unit,
     onPilihMode: (ModeTransport) -> Unit,
     onHubungkan: () -> Unit,
     onPutuskan: () -> Unit,
@@ -413,6 +486,40 @@ private fun LayarBeranda(
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
     ) {
+        // 7. Banner update tersedia (hanya bila cek otomatis/manual menemukannya).
+        val infoUpdate = updateInfo
+        if (infoUpdate != null) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(26.dp))
+                    .background(Kartu)
+                    .border(2.dp, Mint, RoundedCornerShape(26.dp))
+                    .padding(20.dp),
+            ) {
+                Text(
+                    "Update tersedia: ${infoUpdate.tag}",
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = TeksUtama,
+                )
+                Text(
+                    "Versi baru WarpKu sudah rilis di GitHub.",
+                    fontSize = 13.sp,
+                    color = TeksRedup,
+                )
+                Spacer(Modifier.height(12.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    TombolLogKecil("Lihat", Modifier.weight(1f)) {
+                        onLihatUpdate(infoUpdate)
+                    }
+                    TombolLogKecil("Abaikan", Modifier.weight(1f)) {
+                        onAbaikanUpdate(infoUpdate)
+                    }
+                }
+            }
+            Spacer(Modifier.height(14.dp))
+        }
         KartuDasar(modifier = Modifier.fillMaxWidth()) {
             Column(
                 modifier = Modifier.fillMaxWidth(),
@@ -559,6 +666,42 @@ private fun LayarBeranda(
 
         Spacer(Modifier.height(14.dp))
         KartuDasar(modifier = Modifier.fillMaxWidth()) {
+            Text("Kecepatan — 5 menit terakhir", fontSize = 14.sp, color = TeksRedup)
+            Spacer(Modifier.height(6.dp))
+            GrafikKecepatan(sampel)
+            Spacer(Modifier.height(6.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                Text("— Unduh", fontSize = 12.sp, color = Mint)
+                Text("— Unggah", fontSize = 12.sp, color = Color(0xFF93C5FD))
+            }
+            if (sampel.isEmpty()) {
+                Text(
+                    "Belum ada data — grafik terisi saat terhubung.",
+                    fontSize = 12.sp,
+                    color = TeksRedup,
+                )
+            }
+        }
+
+        Spacer(Modifier.height(14.dp))
+        KartuDasar(modifier = Modifier.fillMaxWidth()) {
+            Text("Statistik", fontSize = 14.sp, color = TeksRedup)
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "Hari ini: ↓ ${formatByte(statHariIni.first)} · ↑ ${formatByte(statHariIni.second)}",
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold,
+                color = TeksUtama,
+            )
+            Text(
+                "7 hari terakhir: ↓ ${formatByte(stat7Hari.first)} · ↑ ${formatByte(stat7Hari.second)}",
+                fontSize = 14.sp,
+                color = TeksRedup,
+            )
+        }
+
+        Spacer(Modifier.height(14.dp))
+        KartuDasar(modifier = Modifier.fillMaxWidth()) {
             Text("Endpoint", fontSize = 14.sp, color = TeksRedup)
             val teksEndpoint =
                 if (portAktif > 0 && endpoint != "-") "$endpoint:$portAktif" else endpoint
@@ -599,8 +742,49 @@ private fun LayarBeranda(
     }
 }
 
+/** 4. Kurva kecepatan (Canvas Compose, tanpa library grafik). */
 @Composable
-private fun LayarRute(status: StatusTunnel, ringkasanSplit: String) {
+private fun GrafikKecepatan(sampel: List<Pair<Double, Double>>) {
+    val maks = (sampel.maxOfOrNull { maxOf(it.first, it.second) } ?: 0.0)
+        .coerceAtLeast(1.0)
+    Canvas(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(110.dp),
+    ) {
+        val lebar = size.width
+        val tinggi = size.height
+        // Garis bantu horizontal.
+        for (i in 1..3) {
+            val y = tinggi * i / 4f
+            drawLine(
+                Color(0xFF4A5168),
+                Offset(0f, y),
+                Offset(lebar, y),
+                strokeWidth = 1.dp.toPx(),
+            )
+        }
+        if (sampel.size < 2) return@Canvas
+        fun jalur(ambil: (Pair<Double, Double>) -> Double, warna: Color) {
+            val path = Path()
+            sampel.forEachIndexed { idx, titik ->
+                val x = lebar * idx / (sampel.size - 1).toFloat()
+                val y = (tinggi - (ambil(titik) / maks * tinggi)).toFloat()
+                if (idx == 0) path.moveTo(x, y) else path.lineTo(x, y)
+            }
+            drawPath(path, warna, style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round))
+        }
+        jalur({ it.first }, Mint)
+        jalur({ it.second }, Color(0xFF93C5FD))
+    }
+}
+
+@Composable
+private fun LayarRute(
+    status: StatusTunnel,
+    ringkasanSplit: String,
+    dnsRingkasan: String,
+) {
     val context = LocalContext.current
     val identity = remember(status) { WarpIdentityStore.muat(context) }
     Column(
@@ -621,7 +805,7 @@ private fun LayarRute(status: StatusTunnel, ringkasanSplit: String) {
             BarisRute("Port cadangan", (identity?.ports ?: WarpResponseParser.PORT_BAWAAN)
                 .joinToString(", "))
             BarisRute("Split tunneling", ringkasanSplit)
-            BarisRute("DNS", "1.1.1.1, 1.0.0.1")
+            BarisRute("DNS", dnsRingkasan)
             BarisRute("MTU", "1280")
         }
         KartuDasar(modifier = Modifier.fillMaxWidth()) {
@@ -1035,6 +1219,10 @@ private fun LayarAtur(
     identitasAda: Boolean,
     info: String,
     sibuk: Boolean,
+    konfigDns: KonfigDns,
+    onUbahDns: (KonfigDns) -> Unit,
+    cekOtomatis: Boolean,
+    onUbahCekOtomatis: (Boolean) -> Unit,
     sambungUlang: Boolean,
     onUbahSambungUlang: (Boolean) -> Unit,
     onDaftarUlang: () -> Unit,
@@ -1094,6 +1282,67 @@ private fun LayarAtur(
             }
         }
         KartuDasar(modifier = Modifier.fillMaxWidth()) {
+            Text("DNS", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = TeksUtama)
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "DNS yang dipakai tunnel. Berlaku pada koneksi berikutnya.",
+                fontSize = 14.sp,
+                color = TeksRedup,
+            )
+            Spacer(Modifier.height(12.dp))
+            PilihanDns.values().forEach { pilihan ->
+                val dipilih = konfigDns.pilihan == pilihan
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(KartuGelap)
+                        .border(
+                            2.dp,
+                            if (dipilih) Mint else Color.Transparent,
+                            RoundedCornerShape(18.dp),
+                        )
+                        .clickable { onUbahDns(konfigDns.copy(pilihan = pilihan)) }
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            pilihan.label,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (dipilih) TeksUtama else TeksRedup,
+                        )
+                        Text(pilihan.keterangan, fontSize = 12.sp, color = TeksRedup)
+                    }
+                    if (dipilih) Text("dipilih", fontSize = 12.sp, color = Mint)
+                }
+                Spacer(Modifier.height(8.dp))
+            }
+            if (konfigDns.pilihan == PilihanDns.KUSTOM) {
+                Spacer(Modifier.height(4.dp))
+                BidangDns("DNS utama", konfigDns.kustom1) { nilai ->
+                    onUbahDns(konfigDns.copy(kustom1 = nilai))
+                }
+                Spacer(Modifier.height(8.dp))
+                BidangDns("DNS cadangan", konfigDns.kustom2) { nilai ->
+                    onUbahDns(konfigDns.copy(kustom2 = nilai))
+                }
+                val kustomTidakValid =
+                    (konfigDns.kustom1.isNotBlank() && !DnsUtil.ipv4Valid(konfigDns.kustom1)) ||
+                        (konfigDns.kustom2.isNotBlank() && !DnsUtil.ipv4Valid(konfigDns.kustom2))
+                if (kustomTidakValid) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "Alamat tidak valid — yang tidak valid diabaikan, " +
+                            "bila keduanya tidak valid dipakai DNS bawaan.",
+                        fontSize = 13.sp,
+                        color = MerahLembut,
+                    )
+                }
+            }
+        }
+        KartuDasar(modifier = Modifier.fillMaxWidth()) {
             Text("Pembaruan", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = TeksUtama)
             Spacer(Modifier.height(6.dp))
             Text(
@@ -1101,8 +1350,40 @@ private fun LayarAtur(
                 fontSize = 14.sp,
                 color = TeksRedup,
             )
+            Spacer(Modifier.height(12.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        "Cek update otomatis",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = TeksUtama,
+                    )
+                    Text(
+                        "Cek rilis baru di GitHub saat aplikasi dibuka. " +
+                            "Bila mati, tidak ada pengecekan update sama sekali.",
+                        fontSize = 13.sp,
+                        color = TeksRedup,
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                Switch(
+                    checked = cekOtomatis,
+                    onCheckedChange = onUbahCekOtomatis,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = TeksDiMint,
+                        checkedTrackColor = Mint,
+                        uncheckedThumbColor = TeksRedup,
+                        uncheckedTrackColor = KartuGelap,
+                    ),
+                )
+            }
             Spacer(Modifier.height(14.dp))
-            TombolAtur("Cek update", aktif = !sibuk, onClick = onCekUpdate)
+            TombolAtur("Periksa update", aktif = !sibuk, onClick = onCekUpdate)
         }
         if (info.isNotBlank()) {
             Text(info, fontSize = 14.sp, color = Mint)
@@ -1112,6 +1393,35 @@ private fun LayarAtur(
                 "Registrasi dan trafik langsung ke Cloudflare WARP.",
             fontSize = 13.sp,
             color = TeksRedup,
+        )
+    }
+}
+
+@Composable
+private fun BidangDns(label: String, nilai: String, onUbah: (String) -> Unit) {
+    Column {
+        Text(label, fontSize = 13.sp, color = TeksRedup)
+        Spacer(Modifier.height(4.dp))
+        BasicTextField(
+            value = nilai,
+            onValueChange = onUbah,
+            singleLine = true,
+            textStyle = androidx.compose.ui.text.TextStyle(
+                fontSize = 15.sp,
+                color = TeksUtama,
+                fontFamily = FontFamily.Monospace,
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(KartuGelap)
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            decorationBox = { inner ->
+                if (nilai.isEmpty()) {
+                    Text("mis. 8.8.8.8", fontSize = 15.sp, color = TeksRedup)
+                }
+                inner()
+            },
         )
     }
 }
@@ -1157,25 +1467,13 @@ private fun formatDurasi(ms: Long): String {
 }
 
 private fun cekUpdate(): String {
-    val url = URL("https://api.github.com/repos/qioceky/warpku/releases/latest")
-    val conn = url.openConnection() as HttpURLConnection
-    try {
-        conn.connectTimeout = 15_000
-        conn.readTimeout = 15_000
-        conn.setRequestProperty("Accept", "application/vnd.github+json")
-        conn.setRequestProperty("User-Agent", "WarpKu/${BuildConfig.VERSION_NAME}")
-        if (conn.responseCode !in 200..299) {
-            return "Belum ada rilis yang bisa dicek (HTTP ${conn.responseCode})."
-        }
-        val body = conn.inputStream.bufferedReader().use { it.readText() }
-        val tag = JSONObject(body).optString("tag_name")
-        val terbaru = tag.removePrefix("v")
-        return if (terbaru.isNotBlank() && terbaru != BuildConfig.VERSION_NAME) {
-            "Update tersedia: $tag. Unduh dari halaman rilis GitHub qioceky/warpku."
-        } else {
-            "Sudah versi terbaru ($tag)."
-        }
-    } finally {
-        conn.disconnect()
+    val hasil = runCatching { UpdateChecker.periksa() }.getOrElse { e ->
+        return "Cek update gagal: ${e.message}"
+    }
+    return when {
+        hasil.tag.isBlank() -> "Belum ada rilis yang bisa dicek."
+        UpdateChecker.lebihBaru(BuildConfig.VERSION_NAME, hasil.tag) ->
+            "Update tersedia: ${hasil.tag}. Unduh dari halaman rilis GitHub qioceky/warpku."
+        else -> "Sudah versi terbaru (${hasil.tag})."
     }
 }

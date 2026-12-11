@@ -124,19 +124,19 @@ jobs:
           fi
           echo "Fingerprint COCOK dengan keystore yang di-pin."
 
-      - name: Terbitkan APK ke GitHub Release v0.3.1
+      - name: Terbitkan APK ke GitHub Release v0.3.2
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           APK=$(find app/build/outputs/apk/release -name "*.apk" | head -1)
           test -n "$APK"
-          cp "$APK" WarpKu-v0.3.1.apk
-          sha256sum WarpKu-v0.3.1.apk > WarpKu-v0.3.1.apk.sha256
-          cat WarpKu-v0.3.1.apk.sha256
-          if gh release view v0.3.1 --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
-            gh release upload v0.3.1 WarpKu-v0.3.1.apk WarpKu-v0.3.1.apk.sha256 --repo "$GITHUB_REPOSITORY" --clobber
+          cp "$APK" WarpKu-v0.3.2.apk
+          sha256sum WarpKu-v0.3.2.apk > WarpKu-v0.3.2.apk.sha256
+          cat WarpKu-v0.3.2.apk.sha256
+          if gh release view v0.3.2 --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release upload v0.3.2 WarpKu-v0.3.2.apk WarpKu-v0.3.2.apk.sha256 --repo "$GITHUB_REPOSITORY" --clobber
           else
-            gh release create v0.3.1 WarpKu-v0.3.1.apk WarpKu-v0.3.1.apk.sha256 --repo "$GITHUB_REPOSITORY" --title "WarpKu v0.3.1" --notes-file release-notes/v0.3.1.md
+            gh release create v0.3.2 WarpKu-v0.3.2.apk WarpKu-v0.3.2.apk.sha256 --repo "$GITHUB_REPOSITORY" --title "WarpKu v0.3.2" --notes-file release-notes/v0.3.2.md
           fi
-          gh release view v0.3.1 --repo "$GITHUB_REPOSITORY" --json url,tagName,assets
+          gh release view v0.3.2 --repo "$GITHUB_REPOSITORY" --json url,tagName,assets

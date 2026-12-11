@@ -107,11 +107,11 @@ class WarpVpnService : VpnService() {
 
     private fun bangunTun(identity: WarpIdentity): Boolean {
         if (tun != null) return true
+        val konfigDns = DnsPref.muat(this)
         val builder = Builder()
             .setSession("WarpKu")
             .setMtu(1280)
-            .addDnsServer("1.1.1.1")
-            .addDnsServer("1.0.0.1")
+        for (dns in DnsUtil.dnsV4(konfigDns)) builder.addDnsServer(dns)
         val v4 = identity.addressV4.substringBefore("/")
         if (v4.isNotBlank()) {
             builder.addAddress(v4, 32)
@@ -122,7 +122,7 @@ class WarpVpnService : VpnService() {
             runCatching {
                 builder.addAddress(v6, 128)
                 builder.addRoute("::", 0)
-                builder.addDnsServer("2606:4700:4700::1111")
+                DnsUtil.dnsV6(konfigDns)?.let { builder.addDnsServer(it) }
             }
         }
         // Split tunneling per-app (lihat SplitTunnel.kt): satu mode saja
@@ -156,6 +156,7 @@ class WarpVpnService : VpnService() {
         }
         tun = builder.establish()
         if (tun != null) {
+            VpnState.log("DNS tunnel: ${DnsUtil.ringkasan(konfigDns)}")
             tunAlamatV4 = v4
             tunAlamatV6 = v6
             VpnState.log("TUN terpasang (MTU 1280)")
@@ -633,11 +634,23 @@ class WarpVpnService : VpnService() {
             Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE,
         )
+        // Aksi Putuskan: PendingIntent ke service yang sama (ACTION_HENTIKAN),
+        // jalur berhenti yang sama seperti tombol Putuskan di Beranda.
+        val putuskan = PendingIntent.getService(
+            this,
+            1,
+            Intent(this, WarpVpnService::class.java)
+                .setAction(ACTION_HENTIKAN),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
         val notif: Notification = Notification.Builder(this, CHANNEL_ID)
             .setContentTitle("WarpKu")
             .setContentText("Tunnel WARP aktif")
             .setSmallIcon(R.drawable.ic_stat_warpku)
             .setContentIntent(bukaApp)
+            .addAction(
+                Notification.Action.Builder(null, "Putuskan", putuskan).build()
+            )
             .setOngoing(true)
             .build()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {

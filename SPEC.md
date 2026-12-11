@@ -145,3 +145,14 @@ Keputusan desain WarpKu:
   koneksi, WarpKu sendiri selalu di luar tunnel), perubahan berlaku
   koneksi berikutnya, ringkasan di Beranda/Rute. Unit test mode +
   validasi campuran. Belum teruji lapangan.
+- **v0.3.1 RILIS 2026-12-11** atas "Gas auto-reconnect pintar" (CI
+  48696970898 success, APK 20.375.669 byte SHA-256 5793cfb7...b16e,
+  signer cocok pin, code 7): sambung ulang otomatis — TUN ditahan saat
+  putus, retry mengikuti mode transport, backoff 2/4/8/16/30 detik,
+  tahan panjang 60 detik setelah 10 kali gagal berturut-turut, status
+  "Menyambung ulang (percobaan N) — alasan" di Beranda/Log, jaringan
+  kembali mempercepat percobaan, saklar Atur ON bawaan (OFF = putus
+  jadi Terputus; perubahan jaringan tetap sambung ulang langsung),
+  Putuskan menghentikan semua percobaan bersih via tidurAman. Unit
+  test AutoReconnectTest (jeda, ambang tahan panjang, pesan).
+  Belum teruji lapangan.
